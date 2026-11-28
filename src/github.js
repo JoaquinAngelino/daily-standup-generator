@@ -1,7 +1,6 @@
 import { toB64, fromB64 } from "./crypto.js";
 
 const API = "https://api.github.com";
-const SYNC_PATH = "standup.enc";
 
 const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
@@ -81,7 +80,7 @@ export function createClient(token) {
   }
 
   const found = (promise) => promise.catch((err) => (err.status === 404 ? null : Promise.reject(err)));
-  const contents = (repo) => `/repos/${repo}/contents/${SYNC_PATH}`;
+  const contents = (repo, path) => `/repos/${repo}/contents/${encodeURIComponent(path)}`;
 
   async function graphql(query, { repo, number }, pick) {
     const [owner, name] = repo.split("/");
@@ -110,16 +109,16 @@ export function createClient(token) {
 
     item: (ref) => graphql(ITEM_QUERY, ref, (repo) => repo.issueOrPullRequest),
 
-    async readFile({ repo, branch }) {
-      const file = await found(request(`${contents(repo)}?ref=${encodeURIComponent(branch)}`, { cache: "no-store" }));
+    async readFile({ repo, branch }, path) {
+      const file = await found(request(`${contents(repo, path)}?ref=${encodeURIComponent(branch)}`, { cache: "no-store" }));
       return file && { version: file.sha, bytes: fromB64(file.content.replace(/\s/g, "")) };
     },
 
-    async writeFile({ repo, branch }, bytes, version) {
+    async writeFile({ repo, branch }, path, bytes, version) {
       const body = JSON.stringify({ message: "Update standup data", content: toB64(bytes), branch, ...(version && { sha: version }) });
       try {
         // keepalive lets a save started as the tab closes finish; browsers cap its body at 64 KB.
-        return (await request(contents(repo), { method: "PUT", body, keepalive: body.length < 60_000 })).content.sha;
+        return (await request(contents(repo, path), { method: "PUT", body, keepalive: body.length < 60_000 })).content.sha;
       } catch (err) {
         err.conflict = err.status === 409 || err.status === 422;
         throw err;

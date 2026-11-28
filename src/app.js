@@ -15,7 +15,13 @@ import {
   markdownToHtml,
   markdownToSlackText,
   TRACKER_STAGES,
-  TRACKER_FILTERS,
+  TRACKER_SCOPES,
+  MAIN_GROUP,
+  PERSONAL_GROUP,
+  newGroup,
+  ensureGroups,
+  legacyGroups,
+  placeItem,
   migrateTask,
   standupLane,
   trackerInfo,
@@ -76,7 +82,11 @@ function todayIso() {
 }
 
 const uid = () => Math.random().toString(36).slice(2, 10);
-const defaultRepo = () => state.repos[0] ?? "";
+const groupById = (id) => state.groups.find((g) => g.id === id) ?? state.groups[0];
+const activeGroup = () => groupById(state.group);
+const inGroup = (item) => item.group === state.group;
+const laneRows = (key) => state.sections[key].filter(inGroup);
+const defaultRepo = () => activeGroup().repos[0] ?? "";
 
 const ROW_FACTORIES = {
   completed: () => ({ id: uid(), ref: "", repo: defaultRepo(), etaFrom: "", etaTo: "", subtasks: [] }),
@@ -98,26 +108,30 @@ function loadState() {
   } catch {
     saved = {};
   }
+  const savedTracker = (Array.isArray(saved.tracker) ? saved.tracker : []).filter((r) => r && typeof r === "object");
+  const groups = Array.isArray(saved.groups) && saved.groups.length
+    ? ensureGroups(saved.groups)
+    : legacyGroups({ ...saved, tracker: savedTracker });
   const sections = {};
   for (const key of SECTIONS) {
     const rows = saved.sections?.[key];
-    sections[key] = Array.isArray(rows) ? rows.filter((r) => r && typeof r === "object") : [];
+    sections[key] = (Array.isArray(rows) ? rows.filter((r) => r && typeof r === "object") : []).map((r) => placeItem(r, groups));
     sections[key].forEach((r) => delete r.fetching);
   }
-  const tracker = (Array.isArray(saved.tracker) ? saved.tracker : [])
-    .filter((r) => r && typeof r === "object")
-    .map(migrateTask);
+  const tracker = savedTracker.map(migrateTask).map((task) => placeItem(task, groups));
   tracker.forEach((r) => delete r.fetching);
   return {
-    repos: Array.isArray(saved.repos) ? saved.repos : [],
-    output: typeof saved.output === "string" ? saved.output : "",
+    groups,
+    group: groups.some((g) => g.id === saved.group) ? saved.group : groups[0].id,
     sections,
     tracker,
     trackerSort: ["priority", "eta", "manual"].includes(saved.trackerSort) ? saved.trackerSort : "priority",
-    trackerFilter: TRACKER_FILTERS.includes(saved.trackerFilter) ? saved.trackerFilter : "all",
+    trackerScope: TRACKER_SCOPES.includes(saved.trackerScope) ? saved.trackerScope : "group",
     outputOpen: saved.outputOpen !== false,
   };
 }
+
+setLanguage(read(local, LANG_KEY) || (navigator.language?.startsWith("es") ? "es" : "en"));
 
 const state = loadState();
 const rowErrors = new Map();
@@ -139,6 +153,8 @@ function readSecret(key) {
 }
 
 const getToken = () => readSecret(TOKEN_KEY);
+const groupTokenKey = (id) => `${TOKEN_KEY}.${id}`;
+const tokenFor = (groupId) => readSecret(groupTokenKey(groupId)) || getToken();
 
 function parseJson(text) {
   try {
@@ -170,11 +186,13 @@ function syncConfig() {
 }
 
 function applySynced(data) {
+  const before = state.groups.map((g) => g.id);
   applySnapshot(state, data);
+  // A group deleted on another device leaves no way to reach its token here.
+  before.filter((id) => !state.groups.some((g) => g.id === id)).forEach((id) => clearSecret(groupTokenKey(id)));
+  if (!state.groups.some((g) => g.id === state.group)) state.group = state.groups[0].id;
   persist();
-  const repos = state.repos.join("\n");
-  if (parseRepoList($("#repos").value).join("\n") !== repos) $("#repos").value = repos;
-  if ($("#output").value !== state.output) $("#output").value = state.output;
+  paintGroups();
   render();
 }
 
@@ -198,8 +216,8 @@ function paintSync(status, err) {
 
 const syncer = createSync({
   backend: {
-    read: (cfg) => createClient(cfg.token).readFile(cfg),
-    write: (cfg, bytes, version) => createClient(cfg.token).writeFile(cfg, bytes, version),
+    read: (cfg, path) => createClient(cfg.token).readFile(cfg, path),
+    write: (cfg, path, bytes, version) => createClient(cfg.token).writeFile(cfg, path, bytes, version),
     ensureBranch: (cfg) => createClient(cfg.token).ensureBranch(cfg),
   },
   config: syncConfig,
@@ -292,8 +310,9 @@ function metaFields(key, obj) {
 }
 
 function repoSelect(key, row) {
-  if (!row.repo) row.repo = defaultRepo();
-  const repos = [...state.repos];
+  const groupRepos = groupById(row.group).repos;
+  if (!row.repo) row.repo = groupRepos[0] ?? "";
+  const repos = [...groupRepos];
   if (row.repo && !repos.includes(row.repo)) repos.push(row.repo);
   if (repos.length < 2) return null;
   const select = el(
@@ -344,14 +363,14 @@ function reorderRow(key, row, beforeId) {
 }
 
 function stepRow(key, row, dir) {
-  const list = state.sections[key];
+  const list = laneRows(key);
   const j = list.indexOf(row) + dir;
   if (j < 0 || j >= list.length) return;
   reorderRow(key, row, (dir < 0 ? list[j] : list[j + 1])?.id ?? null);
 }
 
 function addRow(key) {
-  const row = ROW_FACTORIES[key]();
+  const row = { ...ROW_FACTORIES[key](), group: state.group };
   state.sections[key].push(row);
   save();
   render();
@@ -366,7 +385,7 @@ function titleState(key, row) {
   if (row.title) return { text: row.title, cls: row.fetching ? "item-title is-loading" : "item-title" };
   if (row.fetching) return { text: t("fetching"), cls: "item-title is-muted" };
   if (!row.ref?.trim()) return { text: t(key === "prs" ? "titleEmptyPr" : "titleEmpty"), cls: "item-title is-muted" };
-  return { text: getToken() ? "" : t("titleNoToken"), cls: "item-title is-muted" };
+  return { text: tokenFor(row.group) ? "" : t("titleNoToken"), cls: "item-title is-muted" };
 }
 
 function formatDay(iso) {
@@ -426,7 +445,7 @@ function renderRow(key, row) {
     onkeydown: (e) => {
       if (e.key !== "Enter") return;
       e.preventDefault();
-      const isLast = state.sections[key].at(-1) === row;
+      const isLast = laneRows(key).at(-1) === row;
       e.target.blur();
       if (isLast && row.ref.trim()) addRow(key);
     },
@@ -477,7 +496,7 @@ function renderRow(key, row) {
 
 function renderLane(key) {
   const lane = $(`[data-section="${key}"]`);
-  const rows = state.sections[key];
+  const rows = laneRows(key);
   const one = key === "prs" ? "countPr" : "countIssue";
   const many = key === "prs" ? "countPrs" : "countIssues";
   lane.querySelector(".lane-count").textContent = rows.length ? t(rows.length === 1 ? one : many, { count: rows.length }) : "";
@@ -492,7 +511,7 @@ function renderLane(key) {
         class: "btn",
         textContent: t("clearReported", { count: spentCount }),
         onclick: () => {
-          state.sections.completed = state.sections.completed.filter((r) => !isSpent(r));
+          state.sections.completed = state.sections.completed.filter((r) => !(inGroup(r) && isSpent(r)));
           save();
           render();
         },
@@ -564,11 +583,11 @@ function describeError(err, ref = "") {
   }
 }
 
-// Issues may appear once across the standup issue lanes, PRs once in PR Review, tasks once in the tracker.
+// Per group, issues may appear once across the standup issue lanes, PRs once in PR Review, tasks once in the tracker.
 function duplicatePlace(key, row, earlierOnly = false) {
   const pools = key === "tracker"
-    ? TRACKER_STAGES.map((s) => [s, state.tracker.filter((task) => task.stage === s)])
-    : (key === "prs" ? ["prs"] : ISSUE_SECTIONS).map((k) => [k, state.sections[k]]);
+    ? TRACKER_STAGES.map((s) => [s, state.tracker.filter((task) => task.stage === s && task.group === row.group)])
+    : (key === "prs" ? ["prs"] : ISSUE_SECTIONS).map((k) => [k, state.sections[k].filter((r) => r.group === row.group)]);
   for (const [place, list] of pools) {
     for (const other of list) {
       if (other === row) {
@@ -627,7 +646,7 @@ async function commitRef(key, row) {
     rowErrors.set(row.id, duplicateError(row, place));
     return render();
   }
-  const token = getToken();
+  const token = tokenFor(row.group);
   if (!token) return render();
 
   row.fetching = true;
@@ -698,7 +717,8 @@ function setBusy(busy) {
 async function generate() {
   rowErrors.clear();
   setBanner(null);
-  const token = getToken();
+  const groupId = state.group;
+  const token = tokenFor(groupId);
   if (!token) {
     setBanner(() => t("errNoToken"));
     setSettingsOpen(true);
@@ -718,7 +738,7 @@ async function generate() {
   setBusy(true);
   const jobs = [];
   for (const key of SECTIONS) {
-    for (const row of state.sections[key]) {
+    for (const row of laneRows(key)) {
       if (!row.ref?.trim()) continue;
       const place = duplicatePlace(key, row, true);
       if (place) rowErrors.set(row.id, duplicateError(row, place));
@@ -743,8 +763,9 @@ async function generate() {
   });
 
   const markdown = toMarkdown(blocks);
-  $("#output").value = markdown;
-  state.output = markdown;
+  const group = state.groups.find((g) => g.id === groupId);
+  if (group) group.output = markdown;
+  if (state.group === groupId) $("#output").value = markdown;
   save();
   render();
 
@@ -790,20 +811,28 @@ async function copyOutput(target) {
   }
 }
 
-async function checkToken() {
-  const token = getToken();
-  const input = $("#token");
+// `isCurrent` drops a check that finished after the user moved to another group.
+async function checkSecretToken(key, inputSel, statusSel, noneKey, isCurrent = () => true) {
+  const token = readSecret(key);
+  const input = $(inputSel);
   if (token) input.dataset.i18nPlaceholder = "tokenSavedPlaceholder";
   else delete input.dataset.i18nPlaceholder;
   input.placeholder = token ? t("tokenSavedPlaceholder") : "";
-  if (!token) return setStatus("#tokenStatus", () => t("tokenNone"));
-  setStatus("#tokenStatus", () => t("tokenChecking"));
+  if (!token) return setStatus(statusSel, () => t(noneKey));
+  setStatus(statusSel, () => t("tokenChecking"));
   try {
     const user = await createClient(token).viewer();
-    setStatus("#tokenStatus", () => t("tokenOk", { login: user.login }), "ok");
+    if (isCurrent()) setStatus(statusSel, () => t("tokenOk", { login: user.login }), "ok");
   } catch (err) {
-    setStatus("#tokenStatus", () => describeError(err), "error");
+    if (isCurrent()) setStatus(statusSel, () => describeError(err), "error");
   }
+}
+
+const checkToken = () => checkSecretToken(TOKEN_KEY, "#token", "#tokenStatus", "tokenNone");
+
+function checkGroupToken() {
+  const id = state.group;
+  return checkSecretToken(groupTokenKey(id), "#groupToken", "#groupTokenStatus", "groupTokenNone", () => state.group === id);
 }
 
 function storeSecret(key, value) {
@@ -812,19 +841,48 @@ function storeSecret(key, value) {
   write(remember ? session : local, key, null);
 }
 
-function saveToken() {
-  const input = $("#token");
+function clearSecret(key) {
+  write(local, key, null);
+  write(session, key, null);
+}
+
+function takeToken(inputSel, key) {
+  const input = $(inputSel);
   const value = input.value.trim();
-  if (!value) return;
-  storeSecret(TOKEN_KEY, value);
+  if (!value) return false;
+  storeSecret(key, value);
   input.value = "";
+  return true;
+}
+
+function saveToken() {
+  if (!takeToken("#token", TOKEN_KEY)) return;
   checkToken();
   render();
   syncer.sync();
 }
 
+function forgetToken() {
+  clearSecret(TOKEN_KEY);
+  checkToken();
+  render();
+  syncer.sync();
+}
+
+function saveGroupToken() {
+  if (!takeToken("#groupToken", groupTokenKey(state.group))) return;
+  checkGroupToken();
+  render();
+}
+
+function forgetGroupToken() {
+  clearSecret(groupTokenKey(state.group));
+  checkGroupToken();
+  render();
+}
+
 function changeRemember() {
-  for (const key of [TOKEN_KEY, PASSPHRASE_KEY]) {
+  for (const key of [TOKEN_KEY, PASSPHRASE_KEY, ...state.groups.map((g) => groupTokenKey(g.id))]) {
     const value = readSecret(key);
     if (value) storeSecret(key, value);
   }
@@ -858,40 +916,89 @@ function stopSync() {
   syncer.stop();
   syncTarget = { repo: "", branch: DEFAULT_BRANCH };
   write(local, SYNC_TARGET_KEY, null);
-  write(local, PASSPHRASE_KEY, null);
-  write(session, PASSPHRASE_KEY, null);
+  clearSecret(PASSPHRASE_KEY);
   $("#syncRepo").value = "";
   $("#syncBranch").value = DEFAULT_BRANCH;
   paintPassphrase();
 }
 
-function forgetToken() {
-  write(local, TOKEN_KEY, null);
-  write(session, TOKEN_KEY, null);
-  checkToken();
-  render();
-  syncer.sync();
-}
-
 function updateRepos() {
-  state.repos = parseRepoList($("#repos").value);
+  activeGroup().repos = parseRepoList($("#repos").value);
   save();
 }
 
 function commitRepos() {
   updateRepos();
   render();
-  setStatus(
-    "#reposStatus",
-    () => (state.repos.length ? t("reposSaved", { count: state.repos.length }) : t("reposEmpty")),
-    state.repos.length ? "ok" : "error",
-  );
+  const count = activeGroup().repos.length;
+  setStatus("#reposStatus", () => (count ? t("reposSaved", { count }) : t("reposEmpty")), count ? "ok" : "error");
+}
+
+const DEFAULT_GROUP_NAMES = { [MAIN_GROUP]: "groupMain", [PERSONAL_GROUP]: "groupPersonal" };
+const groupLabel = (g) => g.name || t(DEFAULT_GROUP_NAMES[g.id] ?? "unnamedGroup");
+
+const groupItems = (id) => [...Object.values(state.sections).flat(), ...state.tracker].filter((item) => item.group === id);
+
+function paintGroups() {
+  const select = $("#group");
+  select.replaceChildren(...state.groups.map((g) => el("option", { value: g.id, textContent: groupLabel(g) })));
+  select.value = state.group;
+  const group = activeGroup();
+  const name = $("#groupName");
+  if (document.activeElement !== name) name.value = group.name;
+  name.placeholder = groupLabel({ ...group, name: "" });
+  const repos = group.repos.join("\n");
+  if (parseRepoList($("#repos").value).join("\n") !== repos) $("#repos").value = repos;
+  if ($("#output").value !== group.output) $("#output").value = group.output;
+  $("#deleteGroup").disabled = state.groups.length < 2;
+}
+
+function switchGroup(id) {
+  state.group = id;
+  rowErrors.clear();
+  setBanner(null);
+  statuses.delete("#reposStatus");
+  $("#reposStatus").textContent = "";
+  persist();
+  paintGroups();
+  checkGroupToken();
+  render();
+}
+
+function addGroup() {
+  const group = newGroup(uid(), t("newGroupName", { n: state.groups.length + 1 }));
+  state.groups.push(group);
+  save();
+  switchGroup(group.id);
+  setSettingsOpen(true);
+  $("#groupName").focus();
+  $("#groupName").select();
+}
+
+function renameGroup() {
+  activeGroup().name = $("#groupName").value;
+  save();
+  $("#group").selectedOptions[0].textContent = groupLabel(activeGroup());
+}
+
+function deleteGroup() {
+  if (state.groups.length < 2) return;
+  const group = activeGroup();
+  const count = groupItems(group.id).length;
+  if (count && !window.confirm(t("confirmDeleteGroup", { name: groupLabel(group), count }))) return;
+  state.groups = state.groups.filter((g) => g !== group);
+  for (const key of SECTIONS) state.sections[key] = state.sections[key].filter((r) => r.group !== group.id);
+  state.tracker = state.tracker.filter((task) => task.group !== group.id);
+  clearSecret(groupTokenKey(group.id));
+  save();
+  switchGroup(state.groups[0].id);
 }
 
 let trackerRefreshed = false;
 
 const inStandup = (task) =>
-  (task.kind === "pr" ? ["prs"] : ISSUE_SECTIONS).some((key) => state.sections[key].some((row) => sameRef(row, task)));
+  (task.kind === "pr" ? ["prs"] : ISSUE_SECTIONS).some((key) =>
+    state.sections[key].some((row) => row.group === task.group && sameRef(row, task)));
 
 function addToStandup(task) {
   const lane = standupLane(task);
@@ -912,9 +1019,9 @@ function applyView() {
   $("#outputToggle").hidden = tracker;
   $("#outputToggle").setAttribute("aria-expanded", String(state.outputOpen));
   $("#trackerView").hidden = !tracker;
-  if (tracker && !trackerRefreshed && getToken()) {
+  if (tracker && !trackerRefreshed && state.groups.some((g) => tokenFor(g.id))) {
     trackerRefreshed = true;
-    refreshTracker();
+    refreshTracker({ all: true });
   }
   document.querySelectorAll(".tab").forEach((tab) => {
     if (tab.getAttribute("href") === (tracker ? "#tracker" : "#standup")) tab.setAttribute("aria-current", "page");
@@ -934,6 +1041,7 @@ function paintToday() {
 function changeLanguage(lang) {
   write(local, LANG_KEY, setLanguage(lang));
   applyTranslations();
+  paintGroups();
   paintToday();
   render();
   statuses.forEach((_, sel) => paintStatus(sel));
@@ -942,14 +1050,12 @@ function changeLanguage(lang) {
 }
 
 function init() {
-  const lang = setLanguage(read(local, LANG_KEY) || (navigator.language?.startsWith("es") ? "es" : "en"));
-  $("#language").value = lang;
+  $("#language").value = getLanguage();
   new ResizeObserver(([entry]) => document.documentElement.style.setProperty("--topbar-h", `${entry.borderBoxSize[0].blockSize}px`)).observe($(".topbar"));
 
-  $("#repos").value = state.repos.join("\n");
+  paintGroups();
   $("#remember").checked = !read(session, TOKEN_KEY);
-  $("#output").value = state.output;
-  setSettingsOpen(!getToken() || !state.repos.length);
+  setSettingsOpen(!tokenFor(state.group) || !activeGroup().repos.length);
 
   $("#settingsToggle").addEventListener("click", () => setSettingsOpen($("#settings").hidden));
   $("#outputToggle").addEventListener("click", () => {
@@ -984,9 +1090,19 @@ function init() {
   $("#copySlack").addEventListener("click", () => copyOutput("slack"));
   $("#copyGithub").addEventListener("click", () => copyOutput("github"));
   $("#output").addEventListener("input", (e) => {
-    state.output = e.target.value;
+    activeGroup().output = e.target.value;
     save();
   });
+  $("#group").addEventListener("change", (e) => switchGroup(e.target.value));
+  $("#newGroup").prepend(icon("plus"));
+  $("#newGroup").addEventListener("click", addGroup);
+  $("#groupName").addEventListener("input", renameGroup);
+  $("#groupToken").addEventListener("change", saveGroupToken);
+  $("#groupToken").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") saveGroupToken();
+  });
+  $("#forgetGroupToken").addEventListener("click", forgetGroupToken);
+  $("#deleteGroup").addEventListener("click", deleteGroup);
   document.querySelectorAll("[data-section]").forEach((section) => {
     const button = section.querySelector("[data-add]");
     button.prepend(icon("plus"));
@@ -1004,7 +1120,12 @@ function init() {
     removeItem,
     commitRef,
     titleState,
-    client: () => (getToken() ? createClient(getToken()) : null),
+    client: (task) => {
+      const token = tokenFor(task.group);
+      return token ? createClient(token) : null;
+    },
+    persist,
+    groupLabel,
     describeError,
     repoSelect,
     inStandup,
@@ -1017,6 +1138,7 @@ function init() {
   paintToday();
   render();
   checkToken();
+  checkGroupToken();
   paintPassphrase();
   if (syncConfig().ready) syncer.sync();
   else paintSync("off");

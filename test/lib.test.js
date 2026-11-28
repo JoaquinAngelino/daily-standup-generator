@@ -2,7 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   parseRepoList,
-  matchesFilter,
+  legacyGroups,
+  placeItem,
+  cleanGroups,
+  ensureGroups,
   parseRef,
   formatRange,
   reviewStatus,
@@ -238,10 +241,25 @@ test("reorder moves an item before another, or to the end", () => {
   assert.deepEqual(reorder([a, b, c], a, c), [b, a, c]);
 });
 
-test("matchesFilter splits personal tasks from work tasks", () => {
-  const work = { id: "w" };
-  const personal = { id: "p", personal: true };
-  assert.deepEqual([work, personal].filter((x) => matchesFilter(x, "all")), [work, personal]);
-  assert.deepEqual([work, personal].filter((x) => matchesFilter(x, "work")), [work]);
-  assert.deepEqual([work, personal].filter((x) => matchesFilter(x, "personal")), [personal]);
+test("legacyGroups turns the old repo list and output into Main, plus Personal when needed", () => {
+  assert.deepEqual(legacyGroups({ repos: ["o/r"], output: "x", tracker: [{ id: "t" }] }), [
+    { id: "main", name: "", repos: ["o/r"], output: "x" },
+  ]);
+  assert.deepEqual(legacyGroups({ tracker: [{ id: "t", personal: true }] }).map((g) => g.id), ["main", "personal"]);
+});
+
+test("ensureGroups falls back to Main when nothing valid is left", () => {
+  assert.deepEqual(ensureGroups([{}, null]), [{ id: "main", name: "", repos: [], output: "" }]);
+});
+
+test("placeItem moves the personal flag into a group and falls back to the first group", () => {
+  const groups = cleanGroups([{ id: "main" }, { id: "personal" }]);
+  assert.deepEqual(placeItem({ id: "t", personal: true }, groups), { id: "t", group: "personal" });
+  assert.deepEqual(placeItem({ id: "t" }, groups), { id: "t", group: "main" });
+  assert.deepEqual(placeItem({ id: "t", group: "gone" }, groups), { id: "t", group: "main" });
+});
+
+test("advanceRow and taskToRow keep the item's group", () => {
+  assert.equal(advanceRow({ id: "a", group: "g" }, "completed").group, "g");
+  assert.equal(taskToRow({ id: "t", group: "g", stage: "done" }, "a").group, "g");
 });

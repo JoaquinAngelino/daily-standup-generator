@@ -19,6 +19,9 @@
           <a class="tab" href="#standup" aria-current="page" data-i18n="standupTab">Standup</a>
           <a class="tab" href="#tracker" data-i18n="trackerTab">Tracker</a>
         </nav>
+        <label class="sr-only" for="group" data-i18n="group">Group</label>
+        <select id="group" class="group-select"></select>
+        <button id="newGroup" type="button" class="icon-btn" aria-label="New group" title="New group" data-i18n-label="newGroup"></button>
         <span id="today" class="today"></span>
         <button id="settingsToggle" type="button" class="btn" aria-expanded="false" aria-controls="settings" data-i18n="settings">Settings</button>
         <button id="outputToggle" type="button" class="btn" aria-expanded="true" aria-controls="outputPanel" data-i18n="output">Output</button>
@@ -47,11 +50,27 @@
         </div>
         <div class="setting">
           <label class="field">
+            <span class="field-label" data-i18n="groupName">Group name</span>
+            <input id="groupName" type="text" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="field">
             <span class="field-label" data-i18n="repos">Repositories</span>
             <textarea id="repos" rows="3" spellcheck="false" placeholder="owner/repo"></textarea>
           </label>
           <p class="hint" data-i18n="reposHint"></p>
           <span id="reposStatus" class="status" role="status"></span>
+          <label class="field">
+            <span class="field-label" data-i18n="groupToken">Group token (optional)</span>
+            <input id="groupToken" type="password" autocomplete="off" spellcheck="false">
+          </label>
+          <p class="hint" data-i18n="groupTokenHint"></p>
+          <div class="row">
+            <button id="forgetGroupToken" type="button" class="btn" data-i18n="forgetToken">Forget token</button>
+            <span id="groupTokenStatus" class="status" role="status"></span>
+          </div>
+          <div class="row">
+            <button id="deleteGroup" type="button" class="btn" data-i18n="deleteGroup">Delete group</button>
+          </div>
         </div>
         <div class="setting">
           <label class="field">

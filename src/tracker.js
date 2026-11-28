@@ -1,4 +1,4 @@
-import { TRACKER_STAGES, TRACKER_FILTERS, matchesFilter, TASK_FLAGS, PRIORITIES, parseRef, daysBetween, sortTasks, prKey, prInfo, mergePrs, reorder } from "./lib.js";
+import { TRACKER_STAGES, TRACKER_SCOPES, TASK_FLAGS, PRIORITIES, parseRef, daysBetween, sortTasks, prKey, prInfo, mergePrs, reorder } from "./lib.js";
 import { t, getLanguage } from "./i18n.js";
 import { el, icon, iconButton, scrollToItem, dragHandle } from "./ui.js";
 
@@ -31,20 +31,14 @@ function laneShell(stage) {
         icon("plus"),
         el("span", { "data-i18n": "addTask", textContent: t("addTask") }),
       ]),
-      el("button", { type: "button", class: "btn-text", onclick: () => addTask(stage, true) }, [
-        icon("plus"),
-        el("span", { "data-i18n": "addPersonal", textContent: t("addPersonal") }),
-      ]),
     ]),
     el("div", { class: "rows" }),
   ]);
 }
 
-function addTask(stage, personal = false) {
-  const task = { id: ctx.uid(), ref: "", repo: personal ? "" : ctx.defaultRepo(), title: "", stage, flag: "", priority: "", eta: "", note: "", updated: ctx.today() };
-  if (personal) task.personal = true;
+function addTask(stage) {
+  const task = { id: ctx.uid(), group: ctx.state.group, ref: "", repo: ctx.defaultRepo(), title: "", stage, flag: "", priority: "", eta: "", note: "", updated: ctx.today() };
   ctx.state.tracker.push(task);
-  if (!matchesFilter(task, ctx.state.trackerFilter)) ctx.state.trackerFilter = "all";
   ctx.save();
   ctx.render();
   scrollToItem(task.id);
@@ -69,7 +63,8 @@ function update(task, field, value, { touch = false, move = false } = {}) {
 }
 
 const stageTasks = (stage) => sortTasks(ctx.state.tracker.filter((task) => task.stage === stage), ctx.state.trackerSort);
-const laneTasks = (stage) => stageTasks(stage).filter((task) => matchesFilter(task, ctx.state.trackerFilter));
+const inScope = (task) => ctx.state.trackerScope === "all" || task.group === ctx.state.group;
+const laneTasks = (stage) => stageTasks(stage).filter(inScope);
 
 // Freezes the current order of every task, filtered out or not, so switching to manual sorting moves nothing else.
 function dropTask(task, stage, beforeId) {
@@ -95,11 +90,14 @@ function stepTask(task, dir) {
   dropTask(task, task.stage, (dir < 0 ? lane[j] : lane[j + 1])?.id ?? null);
 }
 
-export async function refreshTracker() {
+// The first automatic refresh covers every group, so switching groups later shows fresh data.
+export async function refreshTracker({ all = false } = {}) {
   if (refreshing) return;
   refreshing = true;
   ctx.render();
-  await Promise.allSettled(ctx.state.tracker.filter((task) => task.ref?.trim()).map((task) => ctx.commitRef("tracker", task)));
+  await Promise.allSettled(
+    ctx.state.tracker.filter((task) => (all || inScope(task)) && task.ref?.trim()).map((task) => ctx.commitRef("tracker", task)),
+  );
   refreshing = false;
   ctx.render();
 }
@@ -183,7 +181,7 @@ async function addPr(task, value) {
   ctx.save();
   ctx.render();
 
-  const client = ctx.client();
+  const client = ctx.client(task);
   if (!client) return;
   try {
     const node = await client.item(ref);
@@ -332,6 +330,27 @@ function noteField(task) {
   return box;
 }
 
+function groupSelect(task) {
+  const groups = ctx.state.groups;
+  if (groups.length < 2) return null;
+  const select = el(
+    "select",
+    {
+      class: "pill-select is-set",
+      "aria-label": t("group"),
+      "data-focus-key": `${task.id}:group`,
+      onchange: () => {
+        update(task, "group", select.value);
+        // Refetches with the new group's token and flags a duplicate there.
+        if (task.ref?.trim()) ctx.commitRef("tracker", task);
+      },
+    },
+    groups.map((g) => el("option", { value: g.id, textContent: ctx.groupLabel(g) })),
+  );
+  select.value = task.group;
+  return select;
+}
+
 function renderTask(task) {
   const classes = ["item", ctx.hasError(task.id) && "is-error", task.id === movedId && "is-pressed"].filter(Boolean).join(" ");
   const tapeInput = el("input", {
@@ -363,9 +382,7 @@ function renderTask(task) {
       focusKey: `${task.id}:drag`,
     }),
     el("div", { class: "item-main" }, [
-      task.personal
-        ? el("span", { class: "tape item-tape is-personal", textContent: t("personal") })
-        : el("label", { class: "tape item-tape" }, [tapeInput]),
+      el("label", { class: "tape item-tape" }, [tapeInput]),
       el("div", { class: "item-body" }, [
         titleControl(task),
         githubLine(task),
@@ -377,7 +394,8 @@ function renderTask(task) {
           pill(task, "stage", TRACKER_STAGES, "stage", {}, (v) => update(task, "stage", v, { touch: true, move: true })),
           pill(task, "flag", TASK_FLAGS, "status", FLAG_LABEL, (v) => update(task, "flag", v, { touch: true })),
           pill(task, "priority", PRIORITIES, "priority", PRIORITY_LABEL, (v) => update(task, "priority", v)),
-          task.personal ? null : ctx.repoSelect("tracker", task),
+          groupSelect(task),
+          ctx.repoSelect("tracker", task),
         ]),
         etaChip(task),
         task.updated ? el("span", { class: "meta-label", textContent: t("updated", { when: ago(task.updated) }) }) : null,
@@ -389,21 +407,21 @@ function renderTask(task) {
 }
 
 function renderBar() {
-  const filter = el(
+  const scope = el(
     "select",
     {
       class: "pill-select is-set",
       "aria-label": t("show"),
-      "data-focus-key": "tracker:filter",
+      "data-focus-key": "tracker:scope",
       onchange: () => {
-        ctx.state.trackerFilter = filter.value;
-        ctx.save();
+        ctx.state.trackerScope = scope.value;
+        ctx.persist();
         ctx.render();
       },
     },
-    TRACKER_FILTERS.map((f) => el("option", { value: f, textContent: t(`filter_${f}`) })),
+    TRACKER_SCOPES.map((s) => el("option", { value: s, textContent: t(`scope_${s}`) })),
   );
-  filter.value = ctx.state.trackerFilter;
+  scope.value = ctx.state.trackerScope;
   const sort = el(
     "select",
     {
@@ -420,14 +438,14 @@ function renderBar() {
   );
   sort.value = ctx.state.trackerSort;
   document.querySelector(".tracker-bar").replaceChildren(
-    el("span", { class: "meta-group" }, [el("span", { class: "meta-label", textContent: t("show") }), filter]),
+    el("span", { class: "meta-group", hidden: ctx.state.groups.length < 2 }, [el("span", { class: "meta-label", textContent: t("show") }), scope]),
     el("span", { class: "meta-group" }, [el("span", { class: "meta-label", textContent: t("sortBy") }), sort]),
     el("button", {
       type: "button",
       class: "btn-text btn-small",
       disabled: refreshing,
       textContent: t(refreshing ? "refreshing" : "refresh"),
-      onclick: refreshTracker,
+      onclick: () => refreshTracker(),
     }),
   );
 }
@@ -449,7 +467,7 @@ export function renderTracker() {
           class: "btn",
           textContent: t("clearDone", { count }),
           onclick: () => {
-            ctx.state.tracker = ctx.state.tracker.filter((task) => task.stage !== "done" || !matchesFilter(task, ctx.state.trackerFilter));
+            ctx.state.tracker = ctx.state.tracker.filter((task) => task.stage !== "done" || !inScope(task));
             ctx.save();
             ctx.render();
           },

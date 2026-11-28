@@ -14,23 +14,24 @@ function mockFetch(routes) {
 }
 
 const cfg = { repo: "o/r", branch: "standup-data" };
+const PATH = "standup.v2.enc";
 
 test("readFile returns null when the file or branch is missing, else its bytes and sha", async () => {
   const client = createClient("t");
   mockFetch({});
-  assert.equal(await client.readFile(cfg), null);
-  mockFetch({ "GET /repos/o/r/contents/standup.enc?ref=standup-data": [200, { sha: "s1", content: "AQID\n" }] });
-  assert.deepEqual(await client.readFile(cfg), { version: "s1", bytes: new Uint8Array([1, 2, 3]) });
+  assert.equal(await client.readFile(cfg, PATH), null);
+  mockFetch({ "GET /repos/o/r/contents/standup.v2.enc?ref=standup-data": [200, { sha: "s1", content: "AQID\n" }] });
+  assert.deepEqual(await client.readFile(cfg, PATH), { version: "s1", bytes: new Uint8Array([1, 2, 3]) });
 });
 
 test("writeFile sends the sha and branch, and flags conflicts", async () => {
   const client = createClient("t");
-  const calls = mockFetch({ "PUT /repos/o/r/contents/standup.enc": [200, { content: { sha: "s2" } }] });
-  assert.equal(await client.writeFile(cfg, new Uint8Array([1]), "s1"), "s2");
+  const calls = mockFetch({ "PUT /repos/o/r/contents/standup.v2.enc": [200, { content: { sha: "s2" } }] });
+  assert.equal(await client.writeFile(cfg, PATH, new Uint8Array([1]), "s1"), "s2");
   assert.deepEqual(JSON.parse(calls[0].init.body), { message: "Update standup data", content: "AQ==", branch: "standup-data", sha: "s1" });
 
-  mockFetch({ "PUT /repos/o/r/contents/standup.enc": [409, { message: "conflict" }] });
-  await assert.rejects(client.writeFile(cfg, new Uint8Array([1]), "old"), (err) => err.conflict === true);
+  mockFetch({ "PUT /repos/o/r/contents/standup.v2.enc": [409, { message: "conflict" }] });
+  await assert.rejects(client.writeFile(cfg, PATH, new Uint8Array([1]), "old"), (err) => err.conflict === true);
 });
 
 test("ensureBranch creates the branch from the default branch head", async () => {

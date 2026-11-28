@@ -16,14 +16,14 @@ export function advanceRow(row, to) {
       ? { id: s.id, desc: s.desc ?? "", etaFrom: "", etaTo: s.eta ?? "" }
       : { id: s.id, desc: s.desc ?? "", eta: s.eta ?? "" },
   );
-  const base = { id: row.id, ref: row.ref ?? "", repo: row.repo ?? "", title: row.title ?? "", subtasks };
+  const base = { id: row.id, ...(row.group && { group: row.group }), ref: row.ref ?? "", repo: row.repo ?? "", title: row.title ?? "", subtasks };
   return to === "completed"
     ? { ...base, etaFrom: "", etaTo: row.eta ?? "" }
     : { ...base, eta: row.eta ?? "" };
 }
 
 export const TRACKER_STAGES = ["notStarted", "inProgress", "done"];
-export const TRACKER_FILTERS = ["all", "work", "personal"];
+export const TRACKER_SCOPES = ["group", "all"];
 export const TASK_FLAGS = ["", "blocked", "waitingReview", "waitingInfo", "onHold"];
 export const PRIORITIES = ["", "high", "medium", "low"];
 
@@ -48,15 +48,49 @@ export const standupLane = (task) =>
 
 export function taskToRow(task, id) {
   const lane = standupLane(task);
-  const base = { id, ref: task.ref ?? "", repo: task.repo ?? "", title: task.title ?? "" };
+  const base = { id, ...(task.group && { group: task.group }), ref: task.ref ?? "", repo: task.repo ?? "", title: task.title ?? "" };
   if (lane === "prs") return base;
   return lane === "completed"
     ? { ...base, subtasks: [], etaFrom: "", etaTo: task.eta ?? "" }
     : { ...base, subtasks: [], eta: task.eta ?? "" };
 }
 
-export const matchesFilter = (task, filter) =>
-  filter === "personal" ? Boolean(task.personal) : filter === "work" ? !task.personal : true;
+// Fixed ids, so devices that migrate on their own end up with the same groups. Their names start
+// empty and show translated, so devices in different languages agree on them.
+export const MAIN_GROUP = "main";
+export const PERSONAL_GROUP = "personal";
+
+export const newGroup = (id, name = "") => ({ id, name, repos: [], output: "" });
+
+export function cleanGroups(list) {
+  const seen = new Set();
+  return (Array.isArray(list) ? list : [])
+    .filter((g) => g && typeof g.id === "string" && !seen.has(g.id) && seen.add(g.id))
+    .map((g) => ({
+      id: g.id,
+      name: typeof g.name === "string" ? g.name : "",
+      repos: Array.isArray(g.repos) ? g.repos.filter((r) => typeof r === "string") : [],
+      output: typeof g.output === "string" ? g.output : "",
+    }));
+}
+
+// Data saved before groups had one repo list and output, and marked tasks outside work as `personal`.
+export function legacyGroups({ repos, output, tracker = [] }) {
+  const groups = cleanGroups([{ ...newGroup(MAIN_GROUP), repos, output }]);
+  if (tracker.some((task) => task?.personal)) groups.push(newGroup(PERSONAL_GROUP));
+  return groups;
+}
+
+export function ensureGroups(list) {
+  const groups = cleanGroups(list);
+  return groups.length ? groups : [newGroup(MAIN_GROUP)];
+}
+
+export function placeItem(item, groups) {
+  const { personal, ...rest } = item;
+  const wanted = rest.group ?? (personal ? PERSONAL_GROUP : MAIN_GROUP);
+  return { ...rest, group: groups.some((g) => g.id === wanted) ? wanted : groups[0].id };
+}
 
 const PRIORITY_RANK = { high: 0, medium: 1, low: 2 };
 

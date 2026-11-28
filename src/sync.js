@@ -7,8 +7,17 @@ export const SAVE_DELAY = 30_000;
 export const REFRESH_AFTER = 120_000;
 export const MIN_PASSPHRASE = 8;
 const MAX_ATTEMPTS = 5;
+// A new name for each data format, so a tab still running older code never merges a file it cannot read.
+export const FILE = "standup.v2.enc";
+const LEGACY_FILE = "standup.enc";
+const FORMAT = 2;
 
-export const emptyMeta = (target = null) => ({ target, version: null, seen: [], base: null, salt: null, iterations: null });
+export const emptyMeta = (target = null) => ({ target, format: FORMAT, version: null, seen: [], base: null, salt: null, iterations: null });
+
+// The last synced data still counts as the base; only the version belonged to the old file.
+function upgrade(meta) {
+  return meta.format === FORMAT ? meta : { ...meta, format: FORMAT, version: null, seen: [] };
+}
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const failure = (code, message) => Object.assign(new Error(message), { code });
@@ -16,7 +25,7 @@ const failure = (code, message) => Object.assign(new Error(message), { code });
 // `backend` reads and writes the encrypted file; `local()` snapshots the state and `apply(data)` replaces it.
 // `meta` is what was last synced: the file's version, the data it held, and the versions it replaced.
 export function createSync({ backend, config, local, apply, storage, onStatus, iterations = ITERATIONS, delay = SAVE_DELAY }) {
-  let meta = { ...emptyMeta(), ...storage.load() };
+  let meta = upgrade({ ...emptyMeta(), format: undefined, ...storage.load() });
   let running = null;
   let again = false;
   let timer = 0;
@@ -59,14 +68,18 @@ export function createSync({ backend, config, local, apply, storage, onStatus, i
     if (meta.target !== cfg.target) meta = emptyMeta(cfg.target);
     report("syncing");
     try {
-      let remote = await backend.read(cfg);
+      let remote = await backend.read(cfg, FILE);
+      if (!remote && !meta.version) {
+        const legacy = await backend.read(cfg, LEGACY_FILE);
+        if (legacy) remote = { ...legacy, legacy: true };
+      }
       for (let attempt = 0; ; attempt++) {
         if (stale()) return;
         remote = current(remote, attempt);
         let remoteData = null;
         let salt = meta.salt ? fromB64(meta.salt) : null;
         let rounds = meta.iterations;
-        if (remote?.known) remoteData = meta.base;
+        if (remote?.known) remoteData = normalize(meta.base);
         else if (remote) {
           const envelope = readEnvelope(remote.bytes);
           ({ salt, iterations: rounds } = envelope);
@@ -74,8 +87,8 @@ export function createSync({ backend, config, local, apply, storage, onStatus, i
         }
         const snap = local();
         const merged = remoteData ? merge3(meta.base, snap, remoteData) : normalize(snap);
-        let version = remote?.version ?? null;
-        if (remoteData ? !sameData(merged, remoteData) : hasContent(merged)) {
+        let version = remote?.legacy ? null : remote?.version ?? null;
+        if (remote?.legacy || (remoteData ? !sameData(merged, remoteData) : hasContent(merged))) {
           // The first save fixes the passphrase for every device, so a weak one is refused before it.
           if (!remote && cfg.passphrase.length < MIN_PASSPHRASE) throw failure("errSyncWeak", "Passphrase too short");
           if (!remote) await backend.ensureBranch(cfg);
@@ -83,11 +96,11 @@ export function createSync({ backend, config, local, apply, storage, onStatus, i
           const bytes = await seal(merged, await keyFor(cfg.passphrase, salt, rounds), salt, rounds);
           if (stale()) return;
           try {
-            version = await backend.write(cfg, bytes, remote?.version ?? null);
+            version = await backend.write(cfg, FILE, bytes, version);
           } catch (err) {
             if (!err.conflict || attempt >= MAX_ATTEMPTS - 1) throw err;
             await wait(500 * 2 ** attempt);
-            remote = await backend.read(cfg);
+            remote = await backend.read(cfg, FILE);
             continue;
           }
         }
@@ -97,7 +110,7 @@ export function createSync({ backend, config, local, apply, storage, onStatus, i
         const result = sameData(now, snap) ? merged : merge3(snap, now, merged);
         if (!sameData(normalize(result), normalize(now))) apply(result);
         const seen = [...meta.seen, meta.version].filter((v) => v && v !== version);
-        meta = { target: cfg.target, version, seen: seen.slice(-20), base: merged, salt: salt && toB64(salt), iterations: rounds };
+        meta = { target: cfg.target, format: FORMAT, version, seen: seen.slice(-20), base: merged, salt: salt && toB64(salt), iterations: rounds };
         storage.save(meta);
         checkedAt = Date.now();
         return report(dirty() ? "local" : "synced");
