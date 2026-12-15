@@ -7,6 +7,7 @@ import {
   parseRef,
   formatDate,
   formatRange,
+  myReviewStatus,
   reviewStatus,
   findIssueRef,
   node,
@@ -466,9 +467,11 @@ function renderRow(key, row) {
     actions.push(el("button", { type: "button", class: "btn", textContent: t("clear"), onclick: () => removeItem(state.sections[key], row) }));
   }
   const removeX = key === "completed" ? null : iconButton("x", t("remove"), () => removeItem(state.sections[key], row));
-  const status = isPr && row.status && !rowErrors.has(row.id)
-    ? el("span", { class: "mark", textContent: row.status })
-    : null;
+  const marks = isPr && !rowErrors.has(row.id)
+    ? [row.status && t("prStatus", { status: row.status }), row.myReview && t("myReview", { status: row.myReview })]
+        .filter(Boolean)
+        .map((textContent) => el("span", { class: "mark", textContent }))
+    : [];
 
   const meta = [...metaFields(key, row), isPr ? null : addSubtaskButton(key, row)].filter(Boolean);
 
@@ -482,7 +485,7 @@ function renderRow(key, row) {
     el("div", { class: "item-main" }, [
       el("label", { class: "tape item-tape" }, [tapeInput]),
       el("div", { class: "item-body" }, [
-        el("p", { class: "item-headline" }, [el("span", { class: title.cls, textContent: title.text }), status]),
+        el("p", { class: "item-headline" }, [el("span", { class: title.cls, textContent: title.text }), ...marks]),
         spent ? el("p", { class: "item-note", textContent: t("reportedOn", { date: formatDay(row.reportedOn) }) }) : null,
         repoSelect(key, row),
       ]),
@@ -602,8 +605,10 @@ const duplicateError = (row, place) => () => t("errDuplicate", { ref: row.ref.tr
 
 function clearFetched(key, row) {
   row.title = "";
-  if (key !== "tracker") delete row.status;
-  else ["kind", "state", "assignees", "author", "reviewers", "prs"].forEach((field) => delete row[field]);
+  if (key !== "tracker") {
+    delete row.status;
+    delete row.myReview;
+  } else ["kind", "state", "assignees", "author", "reviewers", "prs"].forEach((field) => delete row[field]);
 }
 
 async function fetchTracker(client, ref, task) {
@@ -618,6 +623,11 @@ async function fetchTracker(client, ref, task) {
     ),
   );
   return { ...info, prs: mergePrs(info.prs, added.filter(Boolean), task.hiddenPrs) };
+}
+
+function setReview(row, pr) {
+  row.status = reviewStatus(pr);
+  row.myReview = myReviewStatus(pr);
 }
 
 function fetchFor(key, client, ref, row) {
@@ -656,7 +666,7 @@ async function commitRef(key, row) {
     if (row.ref === String(ref.number) && row.repo === ref.repo) {
       if (key === "tracker") Object.assign(row, item);
       else row.title = item.title;
-      if (key === "prs") row.status = reviewStatus(item);
+      if (key === "prs") setReview(row, item);
     }
   } catch (err) {
     clearFetched(key, row);
@@ -685,7 +695,7 @@ function subtaskNodes(key, row) {
 async function buildPrItem(row, ref, client, loadIssue) {
   const pr = await client.pull(ref);
   row.title = pr.title;
-  row.status = reviewStatus(pr);
+  setReview(row, pr);
   let issue = pr.closingIssuesReferences?.nodes?.[0];
   if (!issue) {
     const issueRef = findIssueRef(pr, ref.repo);
@@ -693,7 +703,7 @@ async function buildPrItem(row, ref, client, loadIssue) {
   }
   return node("PR", `[${pr.number}](${pr.url}) — ${pr.title}`, [
     issue ? issueNode(issue) : null,
-    node("Status", reviewStatus(pr)),
+    node("Status", row.myReview ? `${row.status} (my review: ${row.myReview})` : row.status),
   ]);
 }
 

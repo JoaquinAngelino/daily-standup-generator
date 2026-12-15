@@ -8,6 +8,7 @@ import {
   ensureGroups,
   parseRef,
   formatRange,
+  myReviewStatus,
   reviewStatus,
   findIssueRef,
   node,
@@ -64,6 +65,25 @@ test("reviewStatus uses PR state, then latest opinionated reviews", () => {
   assert.equal(reviewStatus({ state: "OPEN", latestOpinionatedReviews: reviews("APPROVED", "CHANGES_REQUESTED") }), "Changes Requested");
   assert.equal(reviewStatus({ state: "OPEN", latestOpinionatedReviews: reviews("APPROVED") }), "Approved");
   assert.equal(reviewStatus({ state: "OPEN", latestOpinionatedReviews: reviews() }), "Pending");
+});
+
+test("myReviewStatus reports the token owner's review, not other people's", () => {
+  const pr = (mine, extra) => ({
+    state: "OPEN",
+    viewerLatestReview: mine && { state: mine },
+    latestOpinionatedReviews: { nodes: [{ state: "APPROVED", viewerDidAuthor: false }] },
+    ...extra,
+  });
+  const approved = { latestOpinionatedReviews: { nodes: [{ state: "APPROVED", viewerDidAuthor: true }] } };
+  const requested = { viewerLatestReviewRequest: { id: "RR" } };
+  assert.equal(myReviewStatus(pr(null)), "Not Reviewed");
+  assert.equal(myReviewStatus(pr(null, requested)), "Not Reviewed");
+  assert.equal(myReviewStatus(pr("CHANGES_REQUESTED")), "Changes Requested");
+  assert.equal(myReviewStatus(pr("COMMENTED")), "Commented");
+  assert.equal(myReviewStatus(pr("COMMENTED", approved)), "Approved");
+  assert.equal(myReviewStatus(pr("CHANGES_REQUESTED", requested)), "Re-review Requested");
+  assert.equal(myReviewStatus(pr("CHANGES_REQUESTED", { ...requested, state: "MERGED" })), "Changes Requested");
+  assert.equal(myReviewStatus(pr("COMMENTED", { viewerDidAuthor: true })), "");
 });
 
 test("findIssueRef prefers closing keywords and keeps the PR repo", () => {

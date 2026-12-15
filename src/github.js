@@ -6,7 +6,10 @@ const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       number title url state isDraft body
-      latestOpinionatedReviews(first: 50) { nodes { state } }
+      viewerDidAuthor
+      viewerLatestReview { state }
+      viewerLatestReviewRequest { id }
+      latestOpinionatedReviews(first: 50) { nodes { state viewerDidAuthor } }
       closingIssuesReferences(first: 1) { nodes { number title url } }
     }
   }

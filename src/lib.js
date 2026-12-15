@@ -238,6 +238,25 @@ export function reviewStatus(pr) {
   return "Pending";
 }
 
+const MY_REVIEW = {
+  APPROVED: "Approved",
+  CHANGES_REQUESTED: "Changes Requested",
+  COMMENTED: "Commented",
+  DISMISSED: "Dismissed",
+  PENDING: "Not Submitted",
+};
+
+// The token owner's own review; empty on their own PRs.
+export function myReviewStatus(pr) {
+  if (pr.viewerDidAuthor) return "";
+  // A later comment does not replace an approval or a change request.
+  const opinion = pr.latestOpinionatedReviews?.nodes?.find((r) => r.viewerDidAuthor);
+  const state = (opinion ?? pr.viewerLatestReview)?.state;
+  // GitHub keeps unanswered requests on merged and closed PRs.
+  if (state && pr.state === "OPEN" && pr.viewerLatestReviewRequest) return "Re-review Requested";
+  return MY_REVIEW[state] ?? "Not Reviewed";
+}
+
 const CLOSING_RE = new RegExp(
   `\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\\s+(?:https://github\\.com/(${NAME}/${NAME})/issues/|(${NAME}/${NAME})?#)(\\d+)`,
   "i",
