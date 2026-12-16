@@ -206,3 +206,27 @@ test("a never-used device writes nothing", async () => {
   assert.equal(repo.file, null);
   assert.equal(a.statuses.at(-1), "synced");
 });
+
+test("a quick sync writes without reading first, and still merges on a conflict", async () => {
+  const repo = fakeRepo();
+  const a = device(repo, { output: "one" });
+  await a.sync.sync();
+  const b = device(repo);
+  await b.sync.sync();
+
+  const realRead = repo.read;
+  let reads = 0;
+  repo.read = (...args) => {
+    reads++;
+    return realRead(...args);
+  };
+  a.data.groups[0].output = "two";
+  await a.sync.sync({ quick: true });
+  assert.equal(reads, 0);
+  assert.equal((await openFile(repo)).groups[0].output, "two");
+
+  b.data.groups[0].repos = ["o/b"];
+  await b.sync.sync({ quick: true });
+  const [main] = (await openFile(repo)).groups;
+  assert.deepEqual([main.output, main.repos], ["two", ["o/b"]]);
+});

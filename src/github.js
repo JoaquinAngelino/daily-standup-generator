@@ -58,6 +58,10 @@ export class GitHubError extends Error {
   }
 }
 
+// Links to repos the token cannot read come back as errors next to otherwise complete data.
+const OPTIONAL_FIELDS = ["closingIssuesReferences", "closedByPullRequestsReferences", "timelineItems", "reviewRequests"];
+const isOptional = (error) => error.path?.some((part) => OPTIONAL_FIELDS.includes(part));
+
 export function createClient(token) {
   async function request(path, init = {}) {
     let res;
@@ -91,9 +95,10 @@ export function createClient(token) {
       method: "POST",
       body: JSON.stringify({ query, variables: { owner, name, number } }),
     });
-    if (body.errors?.length) {
-      const notFound = body.errors.some((e) => e.type === "NOT_FOUND");
-      throw new GitHubError(body.errors[0].message, notFound ? 404 : 400);
+    const errors = (body.errors ?? []).filter((e) => !isOptional(e));
+    if (errors.length) {
+      const status = { NOT_FOUND: 404, RATE_LIMITED: 429 };
+      throw new GitHubError(errors[0].message, errors.map((e) => status[e.type]).find(Boolean) ?? 400);
     }
     const node = body.data?.repository && pick(body.data.repository);
     if (!node) throw new GitHubError("Not Found", 404);
@@ -105,7 +110,7 @@ export function createClient(token) {
 
     async issue({ repo, number }) {
       const i = await request(`/repos/${repo}/issues/${number}`);
-      return { number: i.number, title: i.title, url: i.html_url };
+      return { number: i.number, title: i.title, url: i.html_url, isPr: Boolean(i.pull_request) };
     },
 
     pull: (ref) => graphql(PR_QUERY, ref, (repo) => repo.pullRequest),

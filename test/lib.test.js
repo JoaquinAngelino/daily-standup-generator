@@ -9,6 +9,8 @@ import {
   parseRef,
   formatRange,
   myReviewStatus,
+  restore,
+  eachLimit,
   reviewStatus,
   findIssueRef,
   node,
@@ -116,7 +118,7 @@ test("toMarkdown renders sections, nesting and skips empty values", () => {
     md,
     [
       "### <ins>Completed</ins>",
-      "- **GitHub Issue:** [7](https://github.com/o/r/issues/7) — Login <fails>",
+      "- **GitHub Issue:** [7](https://github.com/o/r/issues/7) — Login \\<fails>",
       "    - **ETA:** 11-03 -> 11-05",
       "    - **Subtask description:** API",
       "        - **ETA:** 11-04",
@@ -282,4 +284,35 @@ test("placeItem moves the personal flag into a group and falls back to the first
 test("advanceRow and taskToRow keep the item's group", () => {
   assert.equal(advanceRow({ id: "a", group: "g" }, "completed").group, "g");
   assert.equal(taskToRow({ id: "t", group: "g", stage: "done" }, "a").group, "g");
+});
+
+test("titles with tags survive GitHub and Slack; code spans are left alone", () => {
+  const line = `- ${issueNode({ number: 1, url: "https://x.io/1", title: "Fix List<String> in `Map<K>` if a < b" }).value}`;
+  assert.equal(line, "- [1](https://x.io/1) — Fix List\\<String> in `Map<K>` if a < b");
+  assert.ok(markdownToHtml(line).includes("Fix List&lt;String&gt; in"));
+  assert.ok(markdownToSlackText(line).includes("Fix List<String> in"));
+});
+
+test("a pull request in an issue lane is labelled as one", () => {
+  assert.equal(issueNode({ number: 1, url: "u", title: "T", isPr: true }).label, "PR");
+});
+
+test("restore puts removed items back beside their old neighbours", () => {
+  const [a, b, c, d, e] = ["a", "b", "c", "d", "e"].map((id) => ({ id }));
+  assert.deepEqual(restore([a, b, c, d], [d, a, e], [b, c]), [d, a, b, c, e]);
+  assert.deepEqual(restore([a, b], [b], [a]), [a, b]);
+  assert.deepEqual(restore([a], [{ id: "a" }], [a]), [{ id: "a" }]);
+});
+
+test("eachLimit runs everything, a few at a time", async () => {
+  let running = 0;
+  let peak = 0;
+  const done = [];
+  await eachLimit([1, 2, 3, 4, 5], 2, async (n) => {
+    peak = Math.max(peak, ++running);
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    running--;
+    done.push(n);
+  });
+  assert.deepEqual([done.sort(), peak], [[1, 2, 3, 4, 5], 2]);
 });

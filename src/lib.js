@@ -113,7 +113,7 @@ const PR_ORDER = { open: 0, draft: 0, merged: 1, closed: 2 };
 
 export const prKey = (pr) => `${pr.repo}#${pr.number}`.toLowerCase();
 
-const people = (node) => ({ assignees: (node.assignees?.nodes ?? []).map((a) => a.login), author: node.author?.login ?? "" });
+const people = (node) => ({ assignees: (node.assignees?.nodes ?? []).filter(Boolean).map((a) => a.login), author: node.author?.login ?? "" });
 
 const REVIEW_STATE = { APPROVED: "approved", CHANGES_REQUESTED: "changes", COMMENTED: "commented", DISMISSED: "commented" };
 
@@ -121,12 +121,12 @@ const REVIEW_STATE = { APPROVED: "approved", CHANGES_REQUESTED: "changes", COMME
 export function reviewers(node) {
   const found = new Map();
   for (const review of node.latestReviews?.nodes ?? []) {
-    const login = review.author?.login;
+    const login = review?.author?.login;
     if (!login || review.author.__typename === "Bot" || login === node.author?.login || !REVIEW_STATE[review.state]) continue;
     found.set(login.toLowerCase(), { login, state: REVIEW_STATE[review.state] });
   }
   for (const request of node.reviewRequests?.nodes ?? []) {
-    const login = request.requestedReviewer?.login ?? request.requestedReviewer?.slug;
+    const login = request?.requestedReviewer?.login ?? request?.requestedReviewer?.slug;
     if (login) found.set(login.toLowerCase(), { login, state: "requested" });
   }
   return [...found.values()];
@@ -157,7 +157,7 @@ export function mergePrs(detected, added = [], hidden = []) {
 function linkedPrs(node) {
   const candidates = [
     ...(node.closedByPullRequestsReferences?.nodes ?? []),
-    ...(node.timelineItems?.nodes ?? []).map((event) => event.source ?? event.subject),
+    ...(node.timelineItems?.nodes ?? []).map((event) => event?.source ?? event?.subject),
   ];
   return mergePrs(candidates.filter((pr) => pr?.number && pr.url).map((pr) => prInfo(pr)));
 }
@@ -180,6 +180,25 @@ export function reorder(list, item, before) {
   const rest = list.filter((x) => x !== item);
   const at = before ? rest.indexOf(before) : -1;
   return at < 0 ? [...rest, item] : [...rest.slice(0, at), item, ...rest.slice(at)];
+}
+
+// Puts `removed` items back into `now`, each after the neighbour it had in `before`.
+export function restore(before, now, removed) {
+  const out = [...now];
+  const has = (item) => out.some((x) => x.id === item.id);
+  before.forEach((item, i) => {
+    if (!removed.includes(item) || has(item)) return;
+    const prev = before.slice(0, i).reverse().find(has);
+    out.splice(prev ? out.findIndex((x) => x.id === prev.id) + 1 : 0, 0, item);
+  });
+  return out;
+}
+
+export async function eachLimit(items, limit, run) {
+  const queue = [...items];
+  await Promise.all(Array.from({ length: limit }, async () => {
+    while (queue.length) await run(queue.shift());
+  }));
 }
 
 export function sameRef(a, b) {
@@ -280,8 +299,16 @@ export function node(label, value, children = []) {
   return { label, value, children: children.filter((c) => c && c.value) };
 }
 
+// GitHub drops `<String>` as an unknown tag; inside code spans it is already safe.
+const escapeTitle = (title) =>
+  String(title ?? "").split(/(`+[^`]*`+)/).map((part, i) => (i % 2 ? part : part.replace(/<(?=[a-z/!?])/gi, "\\<"))).join("");
+const unescapeTags = (text) => text.replaceAll("\\<", "<");
+
+export const linkText = (item) => `[${item.number}](${item.url}) — ${escapeTitle(item.title)}`;
+
+// GitHub's issues endpoint also serves pull requests.
 export function issueNode(issue, children = []) {
-  return node("GitHub Issue", `[${issue.number}](${issue.url}) — ${issue.title}`, children);
+  return node(issue.isPr ? "PR" : "GitHub Issue", linkText(issue), children);
 }
 
 function renderNode(n, depth) {
@@ -313,7 +340,7 @@ function headingText(line) {
 }
 
 function inlineHtml(text) {
-  return escapeHtml(text)
+  return escapeHtml(unescapeTags(text))
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2">$1</a>')
     .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
 }
@@ -364,7 +391,7 @@ export function markdownToSlackText(md) {
     .map((line) => {
       const heading = headingText(line);
       if (heading !== null) return `*_${heading}_*`;
-      return line
+      return unescapeTags(line)
         .replace(/\*\*(.+?)\*\*/g, "*$1*")
         .replace(/^(\s*)[-*]\s+/, "$1• ");
     })

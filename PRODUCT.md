@@ -29,13 +29,14 @@ The user types numbers and dates; GitHub supplies everything else (titles, links
 
 - Sections: Completed (ETA range, subtasks), In Progress and Upcoming (ETA, subtasks), PR Review (PR plus repo).
 - Tracker tab (`#tracker`): a longer-lived list of issues, PRs or free-text tasks in three sections (Not started, In progress, Done).
-  - Each task shows its GitHub state (open, draft, closed or merged), its assignees and, for issues, the PRs that close, are connected to or mention it, with their states and reviewers (pending requests and submitted reviews, without bots). PRs can be added by number or URL, or removed, and that choice survives refreshes. This is refreshed from GitHub the first time the tab opens, or on demand.
+  - Each task shows its GitHub state (open, draft, closed or merged), its assignees and, for issues, the PRs that close, are connected to or mention it, with their states and reviewers (pending requests and submitted reviews, without bots). PRs can be added by number or URL, or removed, and that choice survives refreshes. This is refreshed from GitHub when the tab opens, at most every 5 minutes, or on demand.
   - Each task can have a status (Blocked, Waiting for review, Waiting for info, On hold), a priority, an ETA and a short note.
   - Lanes sort by priority, by ETA, or manually by dragging.
   - A task can be added to the matching standup lane (PRs go to PR Review), and each issue or PR may be tracked only once.
 - Items in both views can be reordered by dragging their grip, or with the arrow keys. In the standup this sets the order of the generated output.
+- Completed items reported on an earlier day stay listed but are left out of new standups until cleared or reported again.
 - References accepted as `123`, `owner/repo#123`, or a GitHub issue/PR URL; repos are configured in the app, the first being the default.
-- The output format is a team convention and must not change: `### <ins>Section</ins>` headings; `- **GitHub Issue:** [n](url) — title`; nested `**ETA:**`, `**Subtask description:**`; PR items with `**GitHub Issue:**` and `**Status:**`, whose value is the PR's state followed by the user's own review, as in `Approved (my review: Changes Requested)`.
+- The output format is a team convention and must not change: `### <ins>Section</ins>` headings; `- **GitHub Issue:** [n](url) — title`; nested `**ETA:**`, `**Subtask description:**`; PR items with `**GitHub Issue:**` and `**Status:**`, whose value is the PR's state followed by the user's own review, as in `Approved (my review: Changes Requested)`. A pull request listed in an issue lane is labelled `**PR:**`, and `<` before a tag-like word in a title is written `\<` so GitHub shows it.
 - Static site on GitHub Pages: plain HTML, CSS and JavaScript modules, no build step, no backend. All state (rows, settings, token) lives in the browser and survives restarts.
 - Read-only GitHub access through a user-supplied token (REST for issues, GraphQL for PRs).
 - UI languages: English and Spanish. Generated standup text is always English.

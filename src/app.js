@@ -12,6 +12,9 @@ import {
   findIssueRef,
   node,
   issueNode,
+  linkText,
+  restore,
+  eachLimit,
   toMarkdown,
   markdownToHtml,
   markdownToSlackText,
@@ -36,7 +39,7 @@ import { createClient, GitHubError } from "./github.js";
 import { t, setLanguage, getLanguage, applyTranslations } from "./i18n.js";
 import { TONE, $, reducedMotion, el, icon, iconButton, scrollToItem, dragHandle } from "./ui.js";
 import { initTracker, renderTracker, refreshTracker } from "./tracker.js";
-import { snapshot, applySnapshot } from "./merge.js";
+import { snapshot, applySnapshot, merge3, sameData } from "./merge.js";
 import { createSync } from "./sync.js";
 
 const STATE_KEY = "dsg.state.v1";
@@ -46,6 +49,9 @@ const PASSPHRASE_KEY = "dsg.passphrase";
 const SYNC_TARGET_KEY = "dsg.syncTarget";
 const SYNC_META_KEY = "dsg.sync.v1";
 const DEFAULT_BRANCH = "standup-data";
+const BACKUP_APP = "daily-standup-generator";
+const GITHUB_STALE_AFTER = 300_000;
+const MAX_REQUESTS = 6;
 const SECTIONS = [...ISSUE_SECTIONS, "prs"];
 
 function getStorage(kind) {
@@ -72,8 +78,9 @@ function write(store, key, value) {
   try {
     if (value == null) store?.removeItem(key);
     else store?.setItem(key, value);
+    return Boolean(store);
   } catch {
-    /* storage full or blocked: the app still works for this visit */
+    return false;
   }
 }
 
@@ -102,13 +109,8 @@ const SUBTASK_FACTORIES = {
   upcoming: () => ({ id: uid(), desc: "", eta: "" }),
 };
 
-function loadState() {
-  let saved = {};
-  try {
-    saved = JSON.parse(read(local, STATE_KEY) ?? "{}") ?? {};
-  } catch {
-    saved = {};
-  }
+function loadState(raw) {
+  const saved = parseJson(raw) ?? {};
   const savedTracker = (Array.isArray(saved.tracker) ? saved.tracker : []).filter((r) => r && typeof r === "object");
   const groups = Array.isArray(saved.groups) && saved.groups.length
     ? ensureGroups(saved.groups)
@@ -134,14 +136,55 @@ function loadState() {
 
 setLanguage(read(local, LANG_KEY) || (navigator.language?.startsWith("es") ? "es" : "en"));
 
-const state = loadState();
+// What this tab last read or wrote; anything else in storage came from another tab.
+let storedRaw = read(local, STATE_KEY);
+const state = loadState(storedRaw);
 const rowErrors = new Map();
 const statuses = new Map();
 let bannerText = null;
 let pressedId = null;
 
+function adopt(data) {
+  const before = state.groups.map((g) => g.id);
+  applySnapshot(state, data);
+  // A group deleted on another device or tab leaves no way to reach its token here.
+  const gone = before.filter((id) => !state.groups.some((g) => g.id === id));
+  gone.forEach((id) => clearSecret(groupTokenKey(id)));
+  if (gone.length) hideUndo();
+  if (!state.groups.some((g) => g.id === state.group)) state.group = state.groups[0].id;
+}
+
+// Merges what another tab saved; says whether this tab changed and whether it holds more than storage does.
+function absorb() {
+  const raw = read(local, STATE_KEY);
+  if (!raw || raw === storedRaw) return { changed: false, ahead: false };
+  const mine = snapshot(state);
+  const theirs = snapshot(loadState(raw));
+  const merged = merge3(snapshot(loadState(storedRaw)), mine, theirs);
+  storedRaw = raw;
+  const changed = !sameData(merged, mine);
+  if (changed) adopt(merged);
+  return { changed, ahead: !sameData(merged, theirs) };
+}
+
+function repaint() {
+  paintGroups();
+  render();
+}
+
 function persist() {
-  write(local, STATE_KEY, JSON.stringify(state));
+  if (absorb().changed) queueMicrotask(repaint);
+  const raw = JSON.stringify(state);
+  const stored = write(local, STATE_KEY, raw);
+  if (stored) storedRaw = raw;
+  $("#storageAlert").hidden = stored;
+}
+
+function onStorage(e) {
+  if (e.key !== STATE_KEY) return;
+  const { changed, ahead } = absorb();
+  if (ahead) save();
+  if (changed) repaint();
 }
 
 function save() {
@@ -187,14 +230,9 @@ function syncConfig() {
 }
 
 function applySynced(data) {
-  const before = state.groups.map((g) => g.id);
-  applySnapshot(state, data);
-  // A group deleted on another device leaves no way to reach its token here.
-  before.filter((id) => !state.groups.some((g) => g.id === id)).forEach((id) => clearSecret(groupTokenKey(id)));
-  if (!state.groups.some((g) => g.id === state.group)) state.group = state.groups[0].id;
+  adopt(data);
   persist();
-  paintGroups();
-  render();
+  repaint();
 }
 
 function describeSyncError(err) {
@@ -334,11 +372,35 @@ function repoSelect(key, row) {
   return select;
 }
 
-function removeItem(list, item) {
-  list.splice(list.indexOf(item), 1);
-  rowErrors.delete(item.id);
+const laneList = (key) => ({ get: () => state.sections[key], set: (list) => { state.sections[key] = list; } });
+const trackerList = { get: () => state.tracker, set: (list) => { state.tracker = list; } };
+const subtaskList = (row) => ({ get: () => row.subtasks, set: (list) => { row.subtasks = list; } });
+
+let undoTimer = 0;
+
+function hideUndo() {
+  clearTimeout(undoTimer);
+  $("#undo").hidden = true;
+}
+
+function removeItems(list, gone) {
+  const before = list.get();
+  list.set(before.filter((item) => !gone.includes(item)));
+  gone.forEach((item) => rowErrors.delete(item.id));
   save();
   render();
+
+  hideUndo();
+  $("#undoText").textContent = t(gone.length === 1 ? "removedOne" : "removedMany", { count: gone.length });
+  $("#undoButton").onclick = () => {
+    hideUndo();
+    list.set(restore(before, list.get(), gone));
+    save();
+    render();
+    scrollToItem(gone[0].id);
+  };
+  $("#undo").hidden = false;
+  undoTimer = setTimeout(hideUndo, 10_000);
 }
 
 function moveRow(from, row) {
@@ -402,7 +464,7 @@ function renderSubtasks(key, row) {
       el("div", { class: "subtask", "data-id": sub.id }, [
         field(sub, "desc", "description", { placeholder: t("description"), className: "f-desc", hideLabel: true }),
         ...metaFields(key, sub),
-        iconButton("x", t("remove"), () => removeItem(row.subtasks, sub)),
+        iconButton("x", t("remove"), () => removeItems(subtaskList(row), [sub])),
       ]),
     ),
   );
@@ -464,9 +526,16 @@ function renderRow(key, row) {
     );
   }
   if (key === "completed") {
-    actions.push(el("button", { type: "button", class: "btn", textContent: t("clear"), onclick: () => removeItem(state.sections[key], row) }));
+    if (spent) {
+      actions.push(el("button", { type: "button", class: "btn", textContent: t("reportAgain"), onclick: () => {
+        delete row.reportedOn;
+        save();
+        render();
+      } }));
+    }
+    actions.push(el("button", { type: "button", class: "btn", textContent: t("clear"), onclick: () => removeItems(laneList(key), [row]) }));
   }
-  const removeX = key === "completed" ? null : iconButton("x", t("remove"), () => removeItem(state.sections[key], row));
+  const removeX = key === "completed" ? null : iconButton("x", t("remove"), () => removeItems(laneList(key), [row]));
   const marks = isPr && !rowErrors.has(row.id)
     ? [row.status && t("prStatus", { status: row.status }), row.myReview && t("myReview", { status: row.myReview })]
         .filter(Boolean)
@@ -513,11 +582,7 @@ function renderLane(key) {
         type: "button",
         class: "btn",
         textContent: t("clearReported", { count: spentCount }),
-        onclick: () => {
-          state.sections.completed = state.sections.completed.filter((r) => !(inGroup(r) && isSpent(r)));
-          save();
-          render();
-        },
+        onclick: () => removeItems(laneList("completed"), laneRows("completed").filter(isSpent)),
       }),
     );
   }
@@ -635,47 +700,91 @@ function fetchFor(key, client, ref, row) {
   return key === "tracker" ? fetchTracker(client, ref, row) : client.issue(ref);
 }
 
-async function commitRef(key, row) {
+const requests = new Map();
+
+// `keep` leaves saved data in place when GitHub cannot be reached, for an item whose number did not change.
+// `quiet` is a background refresh: the caller saves and renders, and gets the error back.
+async function commitRef(key, row, { keep = false, quiet = false } = {}) {
+  if (quiet && row.fetching) return null;
+  const paint = () => {
+    if (quiet) return;
+    save();
+    render();
+  };
   const raw = (row.ref ?? "").trim();
   const ref = parseRef(raw, row.repo);
   rowErrors.delete(row.id);
-  delete row.reportedOn;
+  if (!keep) delete row.reportedOn;
   if (!raw) clearFetched(key, row);
   if (ref) {
     row.ref = String(ref.number);
     row.repo = ref.repo;
   }
-  save();
-  if (!raw) return render();
+  if (!raw) return paint();
   if (!ref) {
     rowErrors.set(row.id, () => t("errBadRef"));
-    return render();
+    return paint();
   }
   const place = duplicatePlace(key, row);
   if (place) {
     rowErrors.set(row.id, duplicateError(row, place));
-    return render();
+    return paint();
   }
   const token = tokenFor(row.group);
-  if (!token) return render();
+  if (!token) {
+    if (!keep) clearFetched(key, row);
+    return paint();
+  }
 
-  row.fetching = true;
-  render();
+  const request = {};
+  requests.set(row.id, request);
+  const isCurrent = () => requests.get(row.id) === request && row.ref === String(ref.number) && row.repo === ref.repo;
+  let failure = null;
+  if (!quiet) row.fetching = true;
+  paint();
   try {
     const item = await fetchFor(key, createClient(token), ref, row);
-    if (row.ref === String(ref.number) && row.repo === ref.repo) {
+    if (isCurrent()) {
+      clearFetched(key, row);
       if (key === "tracker") Object.assign(row, item);
       else row.title = item.title;
       if (key === "prs") setReview(row, item);
     }
   } catch (err) {
-    clearFetched(key, row);
-    rowErrors.set(row.id, () => describeError(err, raw));
-  } finally {
-    delete row.fetching;
-    save();
-    render();
+    if (isCurrent()) {
+      failure = err;
+      if (!keep) clearFetched(key, row);
+      if (!quiet || err.status === 404) rowErrors.set(row.id, () => describeError(err, raw));
+    }
   }
+  if (requests.get(row.id) === request) {
+    requests.delete(row.id);
+    delete row.fetching;
+  }
+  paint();
+  return failure;
+}
+
+// Resolves to the first failure that is not about a single item.
+async function refreshRows(key, rows) {
+  const before = JSON.stringify(rows);
+  let failure = null;
+  await eachLimit(rows.filter((row) => row.ref?.trim()), MAX_REQUESTS, async (row) => {
+    const err = await commitRef(key, row, { keep: true, quiet: true });
+    if (err && err.status !== 404) failure ??= err;
+  });
+  if (JSON.stringify(rows) !== before) save();
+  render();
+  return failure;
+}
+
+let prsCheckedAt = 0;
+
+function refreshPrs() {
+  const rows = state.sections.prs.filter((row) => row.ref?.trim() && tokenFor(row.group));
+  if (!rows.length) return;
+  prsCheckedAt = Date.now();
+  refreshRows("prs", rows);
 }
 
 function detailNodes(key, obj) {
@@ -699,9 +808,9 @@ async function buildPrItem(row, ref, client, loadIssue) {
   let issue = pr.closingIssuesReferences?.nodes?.[0];
   if (!issue) {
     const issueRef = findIssueRef(pr, ref.repo);
-    if (issueRef) issue = await loadIssue(issueRef).catch(() => null);
+    if (issueRef) issue = await loadIssue(issueRef).then((found) => (found.isPr ? null : found), () => null);
   }
-  return node("PR", `[${pr.number}](${pr.url}) — ${pr.title}`, [
+  return node("PR", linkText(pr), [
     issue ? issueNode(issue) : null,
     node("Status", row.myReview ? `${row.status} (my review: ${row.myReview})` : row.status),
   ]);
@@ -725,7 +834,7 @@ function setBusy(busy) {
 }
 
 async function generate() {
-  rowErrors.clear();
+  SECTIONS.flatMap(laneRows).forEach((row) => rowErrors.delete(row.id));
   setBanner(null);
   const groupId = state.group;
   const token = tokenFor(groupId);
@@ -747,12 +856,15 @@ async function generate() {
 
   setBusy(true);
   const jobs = [];
+  let failed = 0;
   for (const key of SECTIONS) {
     for (const row of laneRows(key)) {
-      if (!row.ref?.trim()) continue;
+      if (!row.ref?.trim() || (key === "completed" && isSpent(row))) continue;
       const place = duplicatePlace(key, row, true);
-      if (place) rowErrors.set(row.id, duplicateError(row, place));
-      else jobs.push({ key, row, result: buildItem(key, row, client, loadIssue) });
+      if (place) {
+        failed++;
+        rowErrors.set(row.id, duplicateError(row, place));
+      } else jobs.push({ key, row, result: buildItem(key, row, client, loadIssue) });
     }
   }
   const results = await Promise.allSettled(jobs.map((job) => job.result));
@@ -767,6 +879,7 @@ async function generate() {
       blocks[SECTIONS.indexOf(key)].items.push(res.value);
       if (key === "completed") row.reportedOn ??= today;
     } else {
+      failed++;
       unauthorized ||= res.reason?.status === 401;
       rowErrors.set(row.id, () => describeError(res.reason, row.ref.trim()));
     }
@@ -774,16 +887,15 @@ async function generate() {
 
   const markdown = toMarkdown(blocks);
   const group = state.groups.find((g) => g.id === groupId);
-  if (group) group.output = markdown;
-  if (state.group === groupId) $("#output").value = markdown;
+  if (group && markdown) group.output = markdown;
+  if (markdown && state.group === groupId) $("#output").value = markdown;
   save();
   render();
 
+  if (state.group !== groupId) return;
   if (unauthorized) setBanner(() => t("errUnauthorized"));
-  else if (rowErrors.size) {
-    const count = rowErrors.size;
-    setBanner(() => t("errSummary", { count }));
-  }
+  else if (!markdown) setBanner(() => t(failed ? "errNoneLoaded" : "errNothing"));
+  else if (failed) setBanner(() => t("errSummary", { count: failed }));
 }
 
 // GitHub gets plain Markdown only: with HTML on the clipboard its editor may convert the paste.
@@ -869,6 +981,7 @@ function saveToken() {
   if (!takeToken("#token", TOKEN_KEY)) return;
   checkToken();
   render();
+  refreshPrs();
   syncer.sync();
 }
 
@@ -883,6 +996,7 @@ function saveGroupToken() {
   if (!takeToken("#groupToken", groupTokenKey(state.group))) return;
   checkGroupToken();
   render();
+  refreshPrs();
 }
 
 function forgetGroupToken() {
@@ -930,6 +1044,29 @@ function stopSync() {
   $("#syncRepo").value = "";
   $("#syncBranch").value = DEFAULT_BRANCH;
   paintPassphrase();
+}
+
+function exportBackup() {
+  const file = new Blob([JSON.stringify({ app: BACKUP_APP, data: snapshot(state) }, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(file);
+  el("a", { href: url, download: `standup-${todayIso()}.json` }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setStatus("#backupStatus", () => t("backupExported"), "ok");
+}
+
+// Adds what is missing here; whatever this browser already has wins.
+async function importBackup(e) {
+  const [file] = e.target.files;
+  e.target.value = "";
+  if (!file) return;
+  const backup = parseJson(await file.text().catch(() => ""));
+  if (backup?.app !== BACKUP_APP || !Array.isArray(backup.data?.groups)) {
+    return setStatus("#backupStatus", () => t("errBackup"), "error");
+  }
+  adopt(merge3(null, snapshot(state), backup.data));
+  save();
+  repaint();
+  setStatus("#backupStatus", () => t("backupImported"), "ok");
 }
 
 function updateRepos() {
@@ -1000,11 +1137,19 @@ function deleteGroup() {
   for (const key of SECTIONS) state.sections[key] = state.sections[key].filter((r) => r.group !== group.id);
   state.tracker = state.tracker.filter((task) => task.group !== group.id);
   clearSecret(groupTokenKey(group.id));
+  hideUndo();
   save();
   switchGroup(state.groups[0].id);
 }
 
-let trackerRefreshed = false;
+let trackerCheckedAt = 0;
+
+function refreshTrackerIfStale() {
+  if (location.hash !== "#tracker" || Date.now() - trackerCheckedAt < GITHUB_STALE_AFTER) return;
+  if (!state.groups.some((g) => tokenFor(g.id))) return;
+  trackerCheckedAt = Date.now();
+  refreshTracker({ all: true });
+}
 
 const inStandup = (task) =>
   (task.kind === "pr" ? ["prs"] : ISSUE_SECTIONS).some((key) =>
@@ -1017,6 +1162,7 @@ function addToStandup(task) {
   pressedId = row.id;
   save();
   render();
+  if (lane === "prs") commitRef("prs", row, { keep: true });
   setTimeout(() => {
     pressedId = null;
   }, 800);
@@ -1029,10 +1175,7 @@ function applyView() {
   $("#outputToggle").hidden = tracker;
   $("#outputToggle").setAttribute("aria-expanded", String(state.outputOpen));
   $("#trackerView").hidden = !tracker;
-  if (tracker && !trackerRefreshed && state.groups.some((g) => tokenFor(g.id))) {
-    trackerRefreshed = true;
-    refreshTracker({ all: true });
-  }
+  refreshTrackerIfStale();
   document.querySelectorAll(".tab").forEach((tab) => {
     if (tab.getAttribute("href") === (tracker ? "#tracker" : "#standup")) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
@@ -1044,8 +1187,28 @@ function setSettingsOpen(open) {
   $("#settingsToggle").setAttribute("aria-expanded", String(open));
 }
 
+let shownDay = "";
+
 function paintToday() {
+  shownDay = todayIso();
   $("#today").textContent = new Intl.DateTimeFormat(getLanguage(), { weekday: "long", day: "numeric", month: "long" }).format(new Date());
+}
+
+function checkDay() {
+  if (shownDay === todayIso()) return;
+  paintToday();
+  render();
+}
+
+function onVisibilityChange() {
+  if (document.visibilityState !== "visible") {
+    if (syncConfig().ready && syncer.dirty()) syncer.sync({ quick: true });
+    return;
+  }
+  checkDay();
+  syncer.refresh();
+  if (Date.now() - prsCheckedAt >= GITHUB_STALE_AFTER) refreshPrs();
+  refreshTrackerIfStale();
 }
 
 function changeLanguage(lang) {
@@ -1090,10 +1253,13 @@ function init() {
   });
   $("#syncNow").addEventListener("click", () => syncer.sync());
   $("#stopSync").addEventListener("click", stopSync);
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") syncer.refresh();
-    else if (syncConfig().ready && syncer.dirty()) syncer.sync();
-  });
+  $("#exportBackup").addEventListener("click", exportBackup);
+  $("#importBackup").addEventListener("click", () => $("#backupFile").click());
+  $("#backupFile").addEventListener("change", importBackup);
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  window.addEventListener("storage", onStorage);
+  window.addEventListener("online", () => syncer.refresh());
+  setInterval(checkDay, 60_000);
   $("#repos").addEventListener("input", updateRepos);
   $("#repos").addEventListener("change", commitRepos);
   $("#generate").addEventListener("click", generate);
@@ -1127,8 +1293,9 @@ function init() {
     today: todayIso,
     defaultRepo,
     hasError: (id) => rowErrors.has(id),
-    removeItem,
+    removeTasks: (tasks) => removeItems(trackerList, tasks),
     commitRef,
+    refreshTasks: (tasks) => refreshRows("tracker", tasks),
     titleState,
     client: (task) => {
       const token = tokenFor(task.group);
@@ -1150,6 +1317,7 @@ function init() {
   checkToken();
   checkGroupToken();
   paintPassphrase();
+  refreshPrs();
   if (syncConfig().ready) syncer.sync();
   else paintSync("off");
 }

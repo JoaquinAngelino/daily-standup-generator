@@ -814,6 +814,25 @@ input[type="date"].is-empty:not(:focus)::-webkit-datetime-edit { opacity: 0.45; 
   font-size: 14px;
 }
 
+.storage-alert { margin: 14px 32px 0; }
+
+.undo {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 8px 8px 16px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--panel);
+  font-size: 14px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
 #output {
   flex: 1;
   min-height: 0;

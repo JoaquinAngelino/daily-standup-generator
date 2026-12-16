@@ -10,7 +10,9 @@ Live: https://joaquinangelino.github.io/daily-standup-generator/
 2. Add issues and PRs as `123`, `owner/repo#123` or a full GitHub URL.
 3. **Generate**, edit the output if needed, then copy it for Slack or GitHub.
 
-Everything saves as you type and survives browser restarts.
+Completed items reported on an earlier day stay in the list but out of new standups, until you clear them or choose **Report again**. If nothing can be loaded, **Generate** leaves the output as it was. PR states and your own reviews refresh when the app opens and when you come back to it after 5 minutes or more.
+
+Everything saves as you type and survives browser restarts. Several tabs can be open at once; they share their edits. Removing items can be undone for 10 seconds. **Settings → Backup** exports everything except tokens to a file; importing one adds what is missing and replaces nothing.
 
 The **Tracker** tab keeps a longer-lived list of issues, PRs or free-text tasks in three sections: Not started, In progress and Done. Each task shows its GitHub state, its assignees and its related PRs (which you can add or remove), and can have a status (Blocked, Waiting for review and so on), a priority, an ETA and a note. Lanes sort by priority or by ETA, or by hand: drag an item by its grip. **Add to standup** puts the task in the matching standup lane. A task with no issue number is free text.
 
@@ -34,7 +36,7 @@ The token is sent only to `api.github.com`. With **Remember on this device** (th
 
 The data is compressed and encrypted in the browser (AES-256-GCM, key from the passphrase through PBKDF2-SHA256 with 600,000 iterations) and saved as `standup.v2.enc` on that branch, so GitHub and anyone with access to the repo cannot read it. A `standup.enc` saved before groups existed is read once to carry its data over and is then left as is, so a tab still running the older version cannot overwrite the new file. Use the same passphrase, of at least 8 characters, on every device; a lost passphrase cannot be recovered, and neither can the file. The passphrase is stored like the token, following **Remember on this device**. Groups sync with their names, repositories and output; the group shown, the Tracker's **Show** choice, language and whether the output panel is open stay per device.
 
-Changes save 30 seconds after the last edit, when you leave the tab, or with **Sync now**; each save is a commit on the branch. Changes from other devices arrive when the app opens, when you come back to it after 2 minutes or more, or with **Sync now**. Edits from two devices merge per field of each item; when both change the same field, the last one synced wins, and editing an item another device deleted brings it back. **Stop syncing** forgets the repo and passphrase on this device and leaves the file as it is.
+Changes save 30 seconds after the last edit, when you leave the tab, or with **Sync now**; each save is a commit on the branch. Changes from other devices arrive when the app opens, when you come back to it after 2 minutes or more, or with **Sync now**. Edits from two devices merge per field of each item and subtask; when both change the same field, the last one synced wins, and editing an item another device deleted brings it back (a refresh from GitHub does not). **Stop syncing** forgets the repo and passphrase on this device and leaves the file as it is.
 
 ## Develop
 
@@ -42,5 +44,7 @@ No build step. Serve the folder and open it:
 
 ```sh
 npm start   # python3 -m http.server 8000
-npm test    # node --test
+npm test    # node --test; the page tests need Chrome (or CHROME_PATH) and Node 22+
 ```
+
+Every push to `main` runs the tests and deploys only if they pass (`.github/workflows/site.yml`). This needs **Settings → Pages → Source** set to **GitHub Actions**.

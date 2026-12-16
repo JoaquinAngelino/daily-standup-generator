@@ -10,7 +10,8 @@ const PRIORITY_LABEL = { "": "priorityNone" };
 let ctx;
 let movedId = null;
 let refreshing = false;
-let addingPrFor = null;
+let refreshError = null;
+let addingPr = null;
 const prErrors = new Map();
 
 export function initTracker(context) {
@@ -94,12 +95,11 @@ function stepTask(task, dir) {
 export async function refreshTracker({ all = false } = {}) {
   if (refreshing) return;
   refreshing = true;
-  ctx.render();
-  await Promise.allSettled(
-    ctx.state.tracker.filter((task) => (all || inScope(task)) && task.ref?.trim()).map((task) => ctx.commitRef("tracker", task)),
-  );
+  refreshError = null;
+  renderBar();
+  refreshError = await ctx.refreshTasks(ctx.state.tracker.filter((task) => all || inScope(task)));
   refreshing = false;
-  ctx.render();
+  renderBar();
 }
 
 function ago(iso) {
@@ -172,7 +172,7 @@ async function addPr(task, value) {
     return ctx.render();
   }
   const key = prKey(ref);
-  addingPrFor = null;
+  addingPr = null;
   prErrors.delete(task.id);
   task.hiddenPrs = (task.hiddenPrs ?? []).filter((k) => k !== key);
   if (!(task.addedPrs ?? []).some((r) => prKey(r) === key)) task.addedPrs = [...(task.addedPrs ?? []), ref];
@@ -186,10 +186,10 @@ async function addPr(task, value) {
   try {
     const node = await client.item(ref);
     if (node.__typename !== "PullRequest") throw new Error(t("errNotPr", { ref: `#${ref.number}` }));
-    task.prs = mergePrs(task.prs.filter((p) => prKey(p) !== key), [prInfo(node, ref.repo)]);
+    task.prs = mergePrs((task.prs ?? []).filter((p) => prKey(p) !== key), [prInfo(node, ref.repo)]);
   } catch (err) {
-    task.prs = task.prs.filter((p) => prKey(p) !== key);
-    task.addedPrs = task.addedPrs.filter((r) => prKey(r) !== key);
+    task.prs = (task.prs ?? []).filter((p) => prKey(p) !== key);
+    task.addedPrs = (task.addedPrs ?? []).filter((r) => prKey(r) !== key);
     prErrors.set(task.id, () => ctx.describeError(err, `#${ref.number}`));
   }
   ctx.save();
@@ -197,7 +197,7 @@ async function addPr(task, value) {
 }
 
 function openPrInput(task) {
-  addingPrFor = task.id;
+  addingPr = { id: task.id, text: "" };
   prErrors.delete(task.id);
   ctx.render();
   document.querySelector(`[data-id="${task.id}"] .pr-input`)?.focus();
@@ -206,9 +206,13 @@ function openPrInput(task) {
 function prList(task) {
   if (task.kind === "pr" || !parseRef(task.ref, task.repo) || ctx.hasError(task.id)) return null;
   const error = prErrors.get(task.id);
-  const add = addingPrFor === task.id
+  const add = addingPr?.id === task.id
     ? el("input", {
       class: "pr-input",
+      value: addingPr.text,
+      oninput: (e) => {
+        addingPr.text = e.target.value;
+      },
       placeholder: t("prRef"),
       "aria-label": t("prRef"),
       spellcheck: false,
@@ -216,7 +220,7 @@ function prList(task) {
       "data-focus-key": `${task.id}:addPr`,
       onkeydown: (e) => {
         if (e.key === "Escape") {
-          addingPrFor = null;
+          addingPr = null;
           ctx.render();
         } else if (e.key === "Enter") {
           e.preventDefault();
@@ -342,7 +346,7 @@ function groupSelect(task) {
       onchange: () => {
         update(task, "group", select.value);
         // Refetches with the new group's token and flags a duplicate there.
-        if (task.ref?.trim()) ctx.commitRef("tracker", task);
+        if (task.ref?.trim()) ctx.commitRef("tracker", task, { keep: true });
       },
     },
     groups.map((g) => el("option", { value: g.id, textContent: ctx.groupLabel(g) })),
@@ -388,7 +392,7 @@ function renderTask(task) {
         githubLine(task),
       ]),
       standup ? el("div", { class: "item-actions" }, [standup]) : null,
-      el("div", { class: "item-x" }, [iconButton("x", t("remove"), () => ctx.removeItem(ctx.state.tracker, task))]),
+      el("div", { class: "item-x" }, [iconButton("x", t("remove"), () => ctx.removeTasks([task]))]),
       el("div", { class: "item-meta" }, [
         el("span", { class: "item-pills" }, [
           pill(task, "stage", TRACKER_STAGES, "stage", {}, (v) => update(task, "stage", v, { touch: true, move: true })),
@@ -447,6 +451,7 @@ function renderBar() {
       textContent: t(refreshing ? "refreshing" : "refresh"),
       onclick: () => refreshTracker(),
     }),
+    refreshError ? el("span", { class: "status", role: "status", "data-tone": "error", textContent: ctx.describeError(refreshError) }) : "",
   );
 }
 
@@ -466,11 +471,7 @@ export function renderTracker() {
           type: "button",
           class: "btn",
           textContent: t("clearDone", { count }),
-          onclick: () => {
-            ctx.state.tracker = ctx.state.tracker.filter((task) => task.stage !== "done" || !inScope(task));
-            ctx.save();
-            ctx.render();
-          },
+          onclick: () => ctx.removeTasks(laneTasks("done")),
         }),
       );
     }

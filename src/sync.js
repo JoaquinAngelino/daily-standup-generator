@@ -60,7 +60,8 @@ export function createSync({ backend, config, local, apply, storage, onStatus, i
     return remote;
   }
 
-  async function pass() {
+  // `quick` skips the first read, so a closing tab only has to send the write; a conflict still reads.
+  async function pass(quick) {
     const cfg = config();
     if (!cfg.ready) return report("off");
     const run = generation;
@@ -68,7 +69,7 @@ export function createSync({ backend, config, local, apply, storage, onStatus, i
     if (meta.target !== cfg.target) meta = emptyMeta(cfg.target);
     report("syncing");
     try {
-      let remote = await backend.read(cfg, FILE);
+      let remote = quick && meta.version ? { version: meta.version } : await backend.read(cfg, FILE);
       if (!remote && !meta.version) {
         const legacy = await backend.read(cfg, LEGACY_FILE);
         if (legacy) remote = { ...legacy, legacy: true };
@@ -121,7 +122,7 @@ export function createSync({ backend, config, local, apply, storage, onStatus, i
   }
 
   // Resolves once everything edited so far was pushed, or the attempt failed.
-  function sync() {
+  function sync({ quick = false } = {}) {
     clearTimeout(timer);
     if (running) {
       again = true;
@@ -130,7 +131,8 @@ export function createSync({ backend, config, local, apply, storage, onStatus, i
     running = (async () => {
       do {
         again = false;
-        await pass();
+        await pass(quick);
+        quick = false;
       } while (again);
     })().finally(() => {
       running = null;
@@ -146,7 +148,7 @@ export function createSync({ backend, config, local, apply, storage, onStatus, i
       if (!config().ready) return;
       if (status !== "syncing" && status !== "error") report("local");
       clearTimeout(timer);
-      timer = setTimeout(sync, delay);
+      timer = setTimeout(() => sync(), delay);
     },
     refresh(now = Date.now()) {
       return config().ready && (dirty() || now - checkedAt >= REFRESH_AFTER) ? sync() : Promise.resolve();

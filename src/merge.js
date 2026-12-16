@@ -79,10 +79,25 @@ export function applySnapshot(state, data) {
 
 const pick = (base, local, remote) => (same(local, base) ? remote : local);
 
+// What the app fills in by itself: a refresh must not bring back an item the other side deleted.
+const DERIVED = ["kind", "state", "assignees", "author", "reviewers", "prs", "status", "myReview", "reportedOn"];
+
+function edited(item, base) {
+  const own = (x) => {
+    const copy = { ...x };
+    DERIVED.forEach((key) => delete copy[key]);
+    if (copy.ref) delete copy.title;
+    return copy;
+  };
+  return !same(own(item), own(base));
+}
+
 function mergeItem(base, local, remote) {
   const out = {};
   for (const key of new Set([...Object.keys(local), ...Object.keys(remote)])) {
-    const value = pick(base[key], local[key], remote[key]);
+    const value = key === "subtasks" && Array.isArray(local[key]) && Array.isArray(remote[key])
+      ? mergeList(items(base[key]), items(local[key]), items(remote[key]))
+      : pick(base[key], local[key], remote[key]);
     if (value !== undefined) out[key] = value;
   }
   return out;
@@ -111,8 +126,8 @@ function mergeList(base, local, remote) {
     const [bi, li, ri] = [b.get(id), l.get(id), r.get(id)];
     if (li && ri) out.set(id, mergeItem(bi ?? {}, li, ri));
     // Deleted on one side: gone, unless the other side changed it since.
-    else if (li && (!bi || !same(li, bi))) out.set(id, li);
-    else if (ri && (!bi || !same(ri, bi))) out.set(id, ri);
+    else if (li && (!bi || edited(li, bi))) out.set(id, li);
+    else if (ri && (!bi || edited(ri, bi))) out.set(id, ri);
   }
   return mergeOrder(base, local, remote, out).map((id) => out.get(id));
 }
@@ -124,7 +139,7 @@ function baseBeforeFirstSync(local, remote) {
   return { ...EMPTY, groups };
 }
 
-// The last change wins per field of each item; edits to an item the other side deleted bring it back.
+// The last change wins per field of each item and subtask; edits to an item the other side deleted bring it back.
 export function merge3(base, local, remote) {
   const [l, r] = [normalize(local), normalize(remote)];
   const b = base ? normalize(base) : baseBeforeFirstSync(l, r);

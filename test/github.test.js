@@ -48,3 +48,19 @@ test("ensureBranch creates the branch from the default branch head", async () =>
   await client.ensureBranch(cfg);
   assert.equal(existing.length, 1);
 });
+
+test("an unreadable linked PR does not fail the item; other errors do", async () => {
+  const client = createClient("t");
+  const respond = (errors) => mockFetch({ "POST /graphql": [200, { data: { repository: { issueOrPullRequest: { number: 1 } } }, errors }] });
+  respond([{ type: "FORBIDDEN", message: "no", path: ["repository", "issueOrPullRequest", "timelineItems", "nodes", 0] }]);
+  assert.deepEqual(await client.item({ repo: "o/r", number: 1 }), { number: 1 });
+  respond([{ type: "FORBIDDEN", message: "no", path: ["repository", "issueOrPullRequest", "latestReviews"] }]);
+  await assert.rejects(client.item({ repo: "o/r", number: 1 }), { status: 400 });
+  respond([{ type: "RATE_LIMITED", message: "slow down" }]);
+  await assert.rejects(client.item({ repo: "o/r", number: 1 }), { status: 429 });
+});
+
+test("issue says when the number is a pull request", async () => {
+  mockFetch({ "GET /repos/o/r/issues/1": [200, { number: 1, title: "T", html_url: "u", pull_request: {} }] });
+  assert.equal((await createClient("t").issue({ repo: "o/r", number: 1 })).isPr, true);
+});

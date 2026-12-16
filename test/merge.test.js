@@ -124,3 +124,21 @@ test("normalize reads a file written before groups", () => {
   assert.equal(out.rows[0].group, "main");
   assert.deepEqual(out.tracker, [{ id: "t", group: "personal" }]);
 });
+
+test("a GitHub refresh does not bring back an item the other side deleted, an edit does", () => {
+  const groups = [{ id: "main", name: "x", repos: [], output: "" }];
+  const data = (tracker) => ({ groups, trackerSort: "priority", rows: [], tracker });
+  const task = { id: "a", group: "main", ref: "1", title: "T", state: "open", note: "" };
+  assert.deepEqual(merge3(data([task]), data([{ ...task, title: "T2", state: "closed" }]), data([])).tracker, []);
+  assert.deepEqual(merge3(data([task]), data([]), data([{ ...task, state: "closed" }])).tracker, []);
+  assert.equal(merge3(data([task]), data([{ ...task, note: "mine" }]), data([])).tracker.length, 1);
+});
+
+test("subtasks merge one by one", () => {
+  const groups = [{ id: "main", name: "x", repos: [], output: "" }];
+  const data = (subtasks) => ({ groups, trackerSort: "priority", tracker: [], rows: [{ id: "r", lane: "upcoming", group: "main", ref: "1", subtasks }] });
+  const [a, b, c] = ["a", "b", "c"].map((id) => ({ id, desc: id, eta: "" }));
+  const merged = merge3(data([a]), data([a, b]), data([{ ...a, eta: "2026-12-01" }, c])).rows[0].subtasks;
+  assert.deepEqual(merged.map((s) => s.id).sort(), ["a", "b", "c"]);
+  assert.equal(merged.find((s) => s.id === "a").eta, "2026-12-01");
+});
