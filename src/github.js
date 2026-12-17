@@ -5,8 +5,7 @@ const API = "https://api.github.com";
 const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      number title url state isDraft body
-      viewerDidAuthor
+      number title url state body
       viewerLatestReview { state }
       viewerLatestReviewRequest { id }
       latestOpinionatedReviews(first: 50) { nodes { state viewerDidAuthor } }

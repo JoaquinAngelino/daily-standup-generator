@@ -80,7 +80,7 @@ export function applySnapshot(state, data) {
 const pick = (base, local, remote) => (same(local, base) ? remote : local);
 
 // What the app fills in by itself: a refresh must not bring back an item the other side deleted.
-const DERIVED = ["kind", "state", "assignees", "author", "reviewers", "prs", "status", "myReview", "reportedOn"];
+const DERIVED = ["kind", "state", "assignees", "author", "reviewers", "prs", "status", "reportedOn"];
 
 function edited(item, base) {
   const own = (x) => {

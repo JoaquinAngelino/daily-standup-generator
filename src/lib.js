@@ -246,34 +246,16 @@ export function formatRange(from, to) {
   return a && b ? `${a} -> ${b}` : a || b;
 }
 
-// `pr` is the GraphQL PullRequest shape requested in github.js.
+const MY_REVIEW = { APPROVED: "Approved", CHANGES_REQUESTED: "Changes Requested", COMMENTED: "Commented" };
+
+// The token owner's own review; `pr` is the PR_QUERY shape in github.js.
 export function reviewStatus(pr) {
-  if (pr.state === "MERGED") return "Merged";
-  if (pr.state === "CLOSED") return "Closed";
-  if (pr.isDraft) return "Draft";
-  const states = (pr.latestOpinionatedReviews?.nodes ?? []).map((r) => r.state);
-  if (states.includes("CHANGES_REQUESTED")) return "Changes Requested";
-  if (states.includes("APPROVED")) return "Approved";
-  return "Pending";
-}
-
-const MY_REVIEW = {
-  APPROVED: "Approved",
-  CHANGES_REQUESTED: "Changes Requested",
-  COMMENTED: "Commented",
-  DISMISSED: "Dismissed",
-  PENDING: "Not Submitted",
-};
-
-// The token owner's own review; empty on their own PRs.
-export function myReviewStatus(pr) {
-  if (pr.viewerDidAuthor) return "";
   // A later comment does not replace an approval or a change request.
   const opinion = pr.latestOpinionatedReviews?.nodes?.find((r) => r.viewerDidAuthor);
   const state = (opinion ?? pr.viewerLatestReview)?.state;
   // GitHub keeps unanswered requests on merged and closed PRs.
-  if (state && pr.state === "OPEN" && pr.viewerLatestReviewRequest) return "Re-review Requested";
-  return MY_REVIEW[state] ?? "Not Reviewed";
+  if (pr.state === "OPEN" && pr.viewerLatestReviewRequest) return "Pending";
+  return MY_REVIEW[state] ?? "Pending";
 }
 
 const CLOSING_RE = new RegExp(

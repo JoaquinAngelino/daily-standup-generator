@@ -224,10 +224,9 @@ test("an answer for a replaced number is ignored", { skip }, () =>
 test("PR review chips are fetched on load and when added from the tracker", { skip }, () =>
   withPage({ sections: { prs: [row("p", "50", { status: "Pending" })] }, tracker: [task("t", "51", { kind: "pr" })] }, async (page) => {
     const chips = () => [...document.querySelectorAll('[data-section="prs"] .mark')].map((x) => x.textContent);
-    const both = ["PR: Changes Requested", "My review: Changes Requested"];
-    await page.expect(chips, both);
+    await page.expect(chips, ["Changes Requested"]);
     await page.run(click, '[data-id="t"] .item-actions button');
-    await page.expect(chips, [...both, ...both]);
+    await page.expect(chips, ["Changes Requested", "Changes Requested"]);
   }));
 
 test("text typed in Add PR survives a redraw", { skip }, () =>

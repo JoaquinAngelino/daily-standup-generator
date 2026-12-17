@@ -350,7 +350,7 @@ The solid near-black tape, with white text and 8px corners, fills the full width
 - **Icon button:** 32px, 6px corners, muted, with no visible border until hover (rule stroke, ink icon).
 
 ### Marks
-A PR in the standup shows up to two neutral chips beside the title, the PR's state ("PR: Approved") and the user's own review ("My review: Changes Requested", absent on their own PRs): 22px high, 11px radius, 9px side padding, 13px Barlow 500 in sentence case, muted text on muted at 12%. Every state looks the same apart from its words; marks carry no stage colour and no dot. A mark is hidden while the row is in error. The tracker's "In standup" mark is the same chip with a 13px check icon before the words.
+A PR in the standup shows the user's own review as a neutral chip beside the title ("Changes Requested"): 22px high, 11px radius, 9px side padding, 13px Barlow 500 in sentence case, muted text on muted at 12%. Every state looks the same apart from its words; marks carry no stage colour and no dot. A mark is hidden while the row is in error. The tracker's "In standup" mark is the same chip with a 13px check icon before the words.
 
 ### Undo bar
 After a removal, a bar sits 20px above the bottom edge, centred, for 10 seconds: panel background, 1px rule stroke, 8px corners, 14px text and an outline Undo button. It has no shadow.
